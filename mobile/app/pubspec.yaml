@@ -1,6 +1,6 @@
 name: yala_flood_app
 description: >-
-  แอพ "น้ำท่วมยะลา" (Yala Flood Watch) — iOS-First แอพฟรีเพื่อประชาชน
+  แอพ "แจ้งเตือนน้ำท่วมยะลา" (Yala Flood Alert) — iOS-First แอพฟรีเพื่อประชาชน
   แจ้งเตือนภัยน้ำท่วมล่วงหน้าเฉพาะจังหวัดยะลา (รหัส 95) เชื่อมต่อ 5 ฐานข้อมูลจริง
 publish_to: 'none'
 

@@ -9,12 +9,31 @@ Future<bool> writeSnapshotFile(Object? customFile, String defaultFilename, Strin
 
 Future<void> deleteSnapshotFile(Object? customFile, String defaultFilename) async {}
 
-Future<Uint8List?> readTileFile(String subdir, String filename) async => null;
+Future<Uint8List?> readTileFile(
+  String subdir,
+  String filename, {
+  bool allowInTest = false,
+}) async =>
+    null;
 
-Future<void> deleteTileFile(String subdir, String filename) async {}
+Future<void> deleteTileFile(
+  String subdir,
+  String filename, {
+  bool allowInTest = false,
+}) async {}
 
-Future<bool> writeTileFile(String subdir, String filename, Uint8List data) async => false;
+Future<bool> writeTileFile(
+  String subdir,
+  String filename,
+  Uint8List data, {
+  bool allowInTest = false,
+}) async =>
+    false;
 
-Future<void> evictTileCacheOverflow(String subdir, int maxFiles) async {}
+Future<void> evictTileCacheOverflow(
+  String subdir,
+  int maxFiles, {
+  bool allowInTest = false,
+}) async {}
 
 Future<void> clearTileCacheDir(String subdir) async {}

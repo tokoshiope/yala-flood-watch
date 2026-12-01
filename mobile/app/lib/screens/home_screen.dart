@@ -45,6 +45,24 @@ class _HomeScreenState extends State<HomeScreen> {
   String? _cachedPolyKey;
   List<Polygon> _cachedPolygons = const <Polygon>[];
 
+  static const ColorFilter _kDarkMapColorFilter = ColorFilter.matrix(<double>[
+    -0.82, 0, 0, 0, 224,
+    0, -0.82, 0, 0, 232,
+    0, 0, -0.78, 0, 242,
+    0, 0, 0, 1, 0,
+  ]);
+
+  static Widget _darkMapTileBuilder(
+    BuildContext context,
+    Widget tileWidget,
+    TileImage tile,
+  ) {
+    return ColorFiltered(
+      colorFilter: _kDarkMapColorFilter,
+      child: tileWidget,
+    );
+  }
+
   static final LatLngBounds _yalaBounds = LatLngBounds(
     const LatLng(5.55, 100.78),
     const LatLng(6.76, 101.68),
@@ -840,7 +858,7 @@ class _HomeScreenState extends State<HomeScreen> {
         initialZoom: AppConfig.defaultZoom,
         minZoom: 8.5,
         maxZoom: 16,
-        cameraConstraint: CameraConstraint.contain(bounds: _yalaBounds),
+        cameraConstraint: CameraConstraint.containCenter(bounds: _yalaBounds),
         interactionOptions: const InteractionOptions(
           flags: InteractiveFlag.pinchZoom |
               InteractiveFlag.drag |
@@ -860,7 +878,9 @@ class _HomeScreenState extends State<HomeScreen> {
         TileLayer(
           urlTemplate: AppConfig.mapTileUrl(isDark: isDark),
           tileProvider: _tileProvider,
+          tileBuilder: isDark ? _darkMapTileBuilder : null,
           userAgentPackageName: AppConfig.packageName,
+          evictErrorTileStrategy: EvictErrorTileStrategy.notVisibleRespectMargin,
           maxZoom: 18,
         ),
         if (polygons.isNotEmpty) PolygonLayer(polygons: polygons),

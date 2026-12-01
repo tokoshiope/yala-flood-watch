@@ -55,8 +55,12 @@ File _tileFile(String subdir, String filename) => File(
       '${_tileDir(subdir).path}${Platform.pathSeparator}$filename',
     );
 
-Future<Uint8List?> readTileFile(String subdir, String filename) async {
-  if (isFlutterTestEnv) return null;
+Future<Uint8List?> readTileFile(
+  String subdir,
+  String filename, {
+  bool allowInTest = false,
+}) async {
+  if (isFlutterTestEnv && !allowInTest) return null;
   try {
     final file = _tileFile(subdir, filename);
     if (await file.exists()) {
@@ -66,33 +70,52 @@ Future<Uint8List?> readTileFile(String subdir, String filename) async {
   return null;
 }
 
-Future<void> deleteTileFile(String subdir, String filename) async {
-  if (isFlutterTestEnv) return;
+Future<void> deleteTileFile(
+  String subdir,
+  String filename, {
+  bool allowInTest = false,
+}) async {
+  if (isFlutterTestEnv && !allowInTest) return;
   try {
     final file = _tileFile(subdir, filename);
     if (await file.exists()) await file.delete();
   } catch (_) {}
 }
 
-Future<bool> writeTileFile(String subdir, String filename, Uint8List data) async {
-  if (isFlutterTestEnv) return false;
+Future<bool> writeTileFile(
+  String subdir,
+  String filename,
+  Uint8List data, {
+  bool allowInTest = false,
+}) async {
+  if (isFlutterTestEnv && !allowInTest) return false;
+  File? tmp;
   try {
     final dir = _tileDir(subdir);
     if (!await dir.exists()) {
       await dir.create(recursive: true);
     }
     final file = _tileFile(subdir, filename);
-    final tmp = File('${file.path}.tmp');
-    await tmp.writeAsBytes(data, flush: false);
+    tmp = File('${file.path}.tmp');
+    await tmp.writeAsBytes(data, flush: true);
     await tmp.rename(file.path);
     return true;
   } catch (_) {
+    try {
+      if (tmp != null && await tmp.exists()) {
+        await tmp.delete();
+      }
+    } catch (_) {}
     return false;
   }
 }
 
-Future<void> evictTileCacheOverflow(String subdir, int maxFiles) async {
-  if (isFlutterTestEnv) return;
+Future<void> evictTileCacheOverflow(
+  String subdir,
+  int maxFiles, {
+  bool allowInTest = false,
+}) async {
+  if (isFlutterTestEnv && !allowInTest) return;
   try {
     final dir = _tileDir(subdir);
     if (!await dir.exists()) return;

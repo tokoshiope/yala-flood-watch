@@ -1676,7 +1676,7 @@ def _send_ops_signal(
         try:
             requests.post(
                 wh,
-                json={"text": f"[Yala Flood Watch] {summary}", "content": f"[Yala Flood Watch] {summary}"},
+                json={"text": f"[Yala Flood Alert] {summary}", "content": f"[Yala Flood Alert] {summary}"},
                 headers={"User-Agent": USER_AGENT, "Content-Type": "application/json"},
                 timeout=8,
             )

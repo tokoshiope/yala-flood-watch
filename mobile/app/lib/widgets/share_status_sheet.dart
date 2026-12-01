@@ -169,7 +169,10 @@ class _ShareStatusBody extends StatelessWidget {
                       children: [
                         Expanded(
                           child: Text(
-                            '$placeLabel · ${strings.amphoe(amphoeTh)}',
+                            placeLabel.trim().toLowerCase() ==
+                                    strings.amphoe(amphoeTh).trim().toLowerCase()
+                                ? placeLabel
+                                : '$placeLabel · ${strings.amphoe(amphoeTh)}',
                             style: TextStyle(
                               color: lv.onSolidColor,
                               fontWeight: FontWeight.w800,

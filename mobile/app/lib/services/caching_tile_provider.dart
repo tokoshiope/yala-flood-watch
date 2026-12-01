@@ -6,11 +6,13 @@ import 'package:flutter/painting.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:http/http.dart' as http;
 
+import 'package:yala_flood_app/config/app_config.dart';
 import 'package:yala_flood_app/services/disk_cache_stub.dart'
     if (dart.library.io) 'package:yala_flood_app/services/disk_cache_io.dart' as disk;
 
-/// 1x1 transparent PNG used as graceful offline fallback when a tile is uncached and network is unavailable.
-/// Keeps Yala's offline GeoJSON elevation zones, rivers, and administrative boundaries crisp without red errors.
+/// 1x1 transparent PNG used ONLY inside Flutter widget tests when no mock HTTP
+/// server is mounted. Never returned in production so Flutter's ImageCache never
+/// permanently caches a blank tile on transient network errors (LL-019).
 final Uint8List _kTransparentTilePng = Uint8List.fromList(const <int>[
   0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D,
   0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
@@ -19,6 +21,23 @@ final Uint8List _kTransparentTilePng = Uint8List.fromList(const <int>[
   0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49,
   0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
 ]);
+
+/// Exception thrown when a map tile cannot be loaded from disk or any remote URL.
+/// Throwing allows `flutter_map`'s `evictErrorTileStrategy` to evict the failed
+/// entry from Flutter's `ImageCache` and retry when connectivity recovers.
+class TileLoadException implements Exception {
+  const TileLoadException(
+    this.message, {
+    this.attemptedUrls = const <String>[],
+  });
+
+  final String message;
+  final List<String> attemptedUrls;
+
+  @override
+  String toString() =>
+      'TileLoadException: $message (${attemptedUrls.join(", ")})';
+}
 
 /// Verifies PNG, JPEG, or WebP magic bytes so captive-portal HTML 200 responses are never cached/decoded.
 bool isValidTileImageBytes(Uint8List data) {
@@ -45,35 +64,98 @@ bool isValidTileImageBytes(Uint8List data) {
   return false;
 }
 
-/// Cross-platform Disk-caching TileProvider for CARTO/OSM tiles (iOS/macOS/Android disk cache + Web HTTPS).
-/// - Validates image magic bytes + atomic write (.tmp -> rename)
-/// - Guards decode() with automatic corrupt-file eviction + transparent fallback
+/// Cross-platform Disk-caching TileProvider for OpenStreetMap tiles (iOS/macOS/Android disk cache + Web HTTPS).
+/// - Uses `yala_map_tiles_v2` and automatically purges legacy `yala_map_tiles_v1` (which could contain
+///   CARTO "API KEY REQUIRED" watermark PNGs from earlier builds — LL-020)
+/// - Always sends compliant `User-Agent` header (`YalaFloodAlert/1.0 (net.yala.floodapp)`)
+/// - Optional fallback URL template support
+/// - Validates image magic bytes + atomic write (.tmp -> rename with flush: true)
+/// - Throws [TileLoadException] on total failure so `flutter_map` evicts failed tiles from RAM `ImageCache`
 /// - Async throttled eviction (every 25 writes; zero synchronous listSync() on main thread)
 class CachingTileProvider extends TileProvider {
+  static const String defaultCacheSubdir = 'yala_map_tiles_v2';
+  static const String legacyCacheSubdir = 'yala_map_tiles_v1';
+  static bool _legacyCachePurgeTriggered = false;
+
   CachingTileProvider({
-    this.cacheSubdir = 'yala_map_tiles_v1',
+    this.cacheSubdir = defaultCacheSubdir,
     this.maxCachedTiles = 500,
+    this.fallbackUrlTemplate,
+    this.userAgent = AppConfig.tileUserAgent,
+    this.allowTestTransparentFallback = true,
+    this.enableDiskCacheInTest = false,
     http.Client? client,
-  }) : _client = client ?? http.Client();
+    Map<String, String>? headers,
+  })  : _client = client ?? http.Client(),
+        super(
+          headers: <String, String>{
+            'User-Agent': userAgent,
+            ...?headers,
+          },
+        ) {
+    if (!kIsWeb &&
+        !disk.isFlutterTestEnv &&
+        cacheSubdir == defaultCacheSubdir &&
+        !_legacyCachePurgeTriggered) {
+      _legacyCachePurgeTriggered = true;
+      unawaited(disk.clearTileCacheDir(legacyCacheSubdir));
+    }
+  }
 
   final String cacheSubdir;
   final int maxCachedTiles;
+  final String? fallbackUrlTemplate;
+  final String userAgent;
+
+  /// Only applies when `FLUTTER_TEST` is set in environment (widget tests).
+  /// In production (`!isFlutterTestEnv`), failed tiles ALWAYS throw [TileLoadException].
+  @visibleForTesting
+  final bool allowTestTransparentFallback;
+
+  @visibleForTesting
+  final bool enableDiskCacheInTest;
+
   final http.Client _client;
   int _writesSinceEvict = 0;
   bool _evicting = false;
 
+  String? _buildFallbackUrl(TileCoordinates coordinates, TileLayer options) {
+    final tpl = fallbackUrlTemplate;
+    if (tpl == null || tpl.isEmpty) return null;
+    var url = tpl
+        .replaceAll('{z}', coordinates.z.toString())
+        .replaceAll('{x}', coordinates.x.toString())
+        .replaceAll('{y}', coordinates.y.toString());
+    if (url.contains('{s}') && options.subdomains.isNotEmpty) {
+      final sub = options.subdomains[
+          (coordinates.x + coordinates.y).abs() % options.subdomains.length];
+      url = url.replaceAll('{s}', sub);
+    }
+    return url;
+  }
+
   @override
   ImageProvider getImage(TileCoordinates coordinates, TileLayer options) {
-    final url = getTileUrl(coordinates, options);
-    final styleTag = url.contains('dark_all') ? 'dark' : 'light';
-    final cacheKey = '${styleTag}_${coordinates.z}_${coordinates.x}_${coordinates.y}.png';
+    final primaryUrl = getTileUrl(coordinates, options);
+    final candidateUrls = <String>[primaryUrl];
+    final fallbackUrl = _buildFallbackUrl(coordinates, options);
+    if (fallbackUrl != null && fallbackUrl != primaryUrl) {
+      candidateUrls.add(fallbackUrl);
+    }
+    final cacheKey = 'osm_${coordinates.z}_${coordinates.x}_${coordinates.y}.png';
+    final effectiveHeaders = <String, String>{
+      'User-Agent': userAgent,
+      ...headers,
+    };
     return _DiskCachedTileImage(
-      url: url,
+      urls: candidateUrls,
       cacheSubdir: cacheSubdir,
       cacheFilename: cacheKey,
       client: _client,
-      headers: headers,
+      headers: effectiveHeaders,
       onTileWritten: _maybeEvictAsync,
+      allowTestTransparentFallback: allowTestTransparentFallback,
+      enableDiskCacheInTest: enableDiskCacheInTest,
     );
   }
 
@@ -83,16 +165,28 @@ class CachingTileProvider extends TileProvider {
     _writesSinceEvict = 0;
     _evicting = true;
     unawaited(
-      disk.evictTileCacheOverflow(cacheSubdir, maxCachedTiles).whenComplete(() {
+      disk
+          .evictTileCacheOverflow(
+            cacheSubdir,
+            maxCachedTiles,
+            allowInTest: enableDiskCacheInTest,
+          )
+          .whenComplete(() {
         _evicting = false;
       }),
     );
   }
 
   /// Clear cached map tiles on disk (called by Settings → Clear Cache / PDPA wipe).
-  static Future<void> clearDiskCache({String cacheSubdir = 'yala_map_tiles_v1'}) async {
+  /// Also removes legacy `yala_map_tiles_v1` directory when clearing default cache.
+  static Future<void> clearDiskCache({
+    String cacheSubdir = defaultCacheSubdir,
+  }) async {
     if (kIsWeb) return;
     await disk.clearTileCacheDir(cacheSubdir);
+    if (cacheSubdir == defaultCacheSubdir) {
+      await disk.clearTileCacheDir(legacyCacheSubdir);
+    }
   }
 
   @override
@@ -104,20 +198,26 @@ class CachingTileProvider extends TileProvider {
 
 class _DiskCachedTileImage extends ImageProvider<_DiskCachedTileImage> {
   const _DiskCachedTileImage({
-    required this.url,
+    required this.urls,
     required this.cacheSubdir,
     required this.cacheFilename,
     required this.client,
     required this.headers,
     required this.onTileWritten,
+    required this.allowTestTransparentFallback,
+    required this.enableDiskCacheInTest,
   });
 
-  final String url;
+  final List<String> urls;
   final String cacheSubdir;
   final String cacheFilename;
   final http.Client client;
   final Map<String, String> headers;
   final VoidCallback onTileWritten;
+  final bool allowTestTransparentFallback;
+  final bool enableDiskCacheInTest;
+
+  String get primaryUrl => urls.first;
 
   @override
   Future<_DiskCachedTileImage> obtainKey(ImageConfiguration configuration) {
@@ -132,43 +232,67 @@ class _DiskCachedTileImage extends ImageProvider<_DiskCachedTileImage> {
     return MultiFrameImageStreamCompleter(
       codec: _loadAsync(decode),
       scale: 1.0,
-      debugLabel: url,
+      debugLabel: primaryUrl,
     );
   }
 
-  Future<ui.Codec> _decodeFallback(ImageDecoderCallback decode) async {
+  Future<ui.Codec> _decodeTestFallback(ImageDecoderCallback decode) async {
     final buffer = await ui.ImmutableBuffer.fromUint8List(_kTransparentTilePng);
     return decode(buffer);
   }
 
   Future<ui.Codec> _loadAsync(ImageDecoderCallback decode) async {
-    Uint8List? bytes;
-    var fromCache = false;
-
     // 1. Try local disk cache first on native platforms (instant offline rendering)
     if (!kIsWeb) {
-      final cached = await disk.readTileFile(cacheSubdir, cacheFilename);
+      final cached = await disk.readTileFile(
+        cacheSubdir,
+        cacheFilename,
+        allowInTest: enableDiskCacheInTest,
+      );
       if (cached != null) {
         if (isValidTileImageBytes(cached)) {
-          bytes = cached;
-          fromCache = true;
+          try {
+            final buffer = await ui.ImmutableBuffer.fromUint8List(cached);
+            return await decode(buffer);
+          } catch (_) {
+            await disk.deleteTileFile(
+              cacheSubdir,
+              cacheFilename,
+              allowInTest: enableDiskCacheInTest,
+            );
+          }
         } else {
-          await disk.deleteTileFile(cacheSubdir, cacheFilename);
+          await disk.deleteTileFile(
+            cacheSubdir,
+            cacheFilename,
+            allowInTest: enableDiskCacheInTest,
+          );
         }
       }
     }
 
-    // 2. Fetch over HTTPS if not cached
-    if (bytes == null) {
-      final uri = Uri.tryParse(url);
-      if (uri != null && uri.scheme == 'https') {
-        try {
-          final resp = await client
-              .get(uri, headers: headers)
-              .timeout(const Duration(seconds: 8));
-          if (resp.statusCode == 200 && isValidTileImageBytes(resp.bodyBytes)) {
-            bytes = resp.bodyBytes;
-            if (!kIsWeb) {
+    // 2. Fetch over HTTPS from primary URL, then optional fallback URL(s)
+    for (final candidateUrl in urls) {
+      final uri = Uri.tryParse(candidateUrl);
+      if (uri == null || uri.scheme != 'https') continue;
+      try {
+        final resp = await client
+            .get(uri, headers: headers)
+            .timeout(const Duration(seconds: 8));
+        if (resp.statusCode == 200 && isValidTileImageBytes(resp.bodyBytes)) {
+          final bytes = resp.bodyBytes;
+          final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
+          final codec = await decode(buffer);
+          if (!kIsWeb) {
+            if (enableDiskCacheInTest) {
+              final ok = await disk.writeTileFile(
+                cacheSubdir,
+                cacheFilename,
+                bytes,
+                allowInTest: true,
+              );
+              if (ok) onTileWritten();
+            } else {
               unawaited(
                 disk.writeTileFile(cacheSubdir, cacheFilename, bytes).then((ok) {
                   if (ok) onTileWritten();
@@ -176,32 +300,32 @@ class _DiskCachedTileImage extends ImageProvider<_DiskCachedTileImage> {
               );
             }
           }
-        } catch (_) {
-          // Offline / timeout -> fall through to transparent tile
+          return codec;
         }
+      } catch (_) {
+        // Non-200 / invalid bytes / timeout / decode error -> try next URL
       }
     }
 
-    if (bytes == null) {
-      return _decodeFallback(decode);
+    // 3. All URLs failed: in widget tests with default provider, return 1x1 transparent PNG
+    // so Flutter test HTTP 400 stubs do not fail unrelated screen layout tests.
+    // In production (and in explicit unit tests), ALWAYS throw so ImageCache evicts the error.
+    if (disk.isFlutterTestEnv && allowTestTransparentFallback) {
+      return _decodeTestFallback(decode);
     }
-
-    try {
-      final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
-      return await decode(buffer);
-    } catch (_) {
-      if (fromCache && !kIsWeb) {
-        await disk.deleteTileFile(cacheSubdir, cacheFilename);
-      }
-      return _decodeFallback(decode);
-    }
+    throw TileLoadException(
+      'Failed to load map tile from all sources',
+      attemptedUrls: urls,
+    );
   }
 
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
-      (other is _DiskCachedTileImage && other.url == url);
+      (other is _DiskCachedTileImage &&
+          other.primaryUrl == primaryUrl &&
+          other.cacheFilename == cacheFilename);
 
   @override
-  int get hashCode => url.hashCode;
+  int get hashCode => Object.hash(primaryUrl, cacheFilename);
 }

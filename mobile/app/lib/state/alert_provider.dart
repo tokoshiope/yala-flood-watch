@@ -54,6 +54,8 @@ class AlertProvider extends ChangeNotifier {
   DemElevationGrid? _demGrid;
   ({double lat, double lng, bool isGps})? _pinnedCoords;
   List<SavedPlace> _savedPlaces = const <SavedPlace>[];
+  Set<String> _pinnedAmphoes = <String>{};
+  Set<String> _pinnedStationCodes = <String>{};
   bool _onboardingDone = false;
   bool _gpsConsentGranted = false;
   int _dataResetVersion = 0;
@@ -97,6 +99,12 @@ class AlertProvider extends ChangeNotifier {
   List<ElevationBandZone> get elevationZones => _elevationZones;
   DemElevationGrid? get demGrid => _demGrid;
   List<SavedPlace> get savedPlaces => _savedPlaces;
+  Set<String> get pinnedAmphoes => Set<String>.unmodifiable(_pinnedAmphoes);
+  Set<String> get pinnedStationCodes =>
+      Set<String>.unmodifiable(_pinnedStationCodes);
+  bool isAmphoePinned(String amphoeTh) => _pinnedAmphoes.contains(amphoeTh);
+  bool isStationPinned(String stationCode) =>
+      _pinnedStationCodes.contains(stationCode);
   bool get onboardingDone => _onboardingDone;
   bool get gpsConsentGranted => _gpsConsentGranted;
   int get dataResetVersion => _dataResetVersion;
@@ -585,6 +593,32 @@ class AlertProvider extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// ปักหมุด/ถอนหมุดการ์ดอำเภอในหน้าข้อมูล (Local-First · ลบออก 100% ใน deleteAllUserData)
+  Future<void> togglePinnedAmphoe(String amphoeTh) async {
+    final clean = amphoeTh.trim();
+    if (clean.isEmpty) return;
+    final next = Set<String>.from(_pinnedAmphoes);
+    if (!next.remove(clean)) {
+      next.add(clean);
+    }
+    _pinnedAmphoes = next;
+    await _store?.savePinnedAmphoes(next);
+    notifyListeners();
+  }
+
+  /// ปักหมุด/ถอนหมุดการ์ดสถานีระดับน้ำในหน้าข้อมูล (Local-First · ลบออก 100% ใน deleteAllUserData)
+  Future<void> togglePinnedStation(String stationCode) async {
+    final clean = stationCode.trim();
+    if (clean.isEmpty) return;
+    final next = Set<String>.from(_pinnedStationCodes);
+    if (!next.remove(clean)) {
+      next.add(clean);
+    }
+    _pinnedStationCodes = next;
+    await _store?.savePinnedStations(next);
+    notifyListeners();
+  }
+
   Future<bool> addSavedPlace({
     required String label,
     required String amphoeTh,
@@ -860,6 +894,8 @@ class AlertProvider extends ChangeNotifier {
       _gpsConsentGranted = store.loadGpsConsent();
       _pinnedCoords = store.loadPinnedLocation();
       _savedPlaces = store.loadSavedPlaces();
+      _pinnedAmphoes = store.loadPinnedAmphoes();
+      _pinnedStationCodes = store.loadPinnedStations();
       _onboardingDone = store.loadOnboardingDone();
     }
     // โหลดขอบเขตแผนที่ทั้ง 3 ระดับ, ชั้นความสูง DEM และแคชในเครื่องแบบขนาน (GeoJSON parse บน Background Isolate)
@@ -1081,6 +1117,8 @@ class AlertProvider extends ChangeNotifier {
     _gpsConsentGranted = false;
     _pinnedCoords = null;
     _savedPlaces = const <SavedPlace>[];
+    _pinnedAmphoes = <String>{};
+    _pinnedStationCodes = <String>{};
     _onboardingDone = false;
     _stationHistory7d.clear();
     _dataResetVersion++;

@@ -116,6 +116,33 @@ class LocalStore {
     );
   }
 
+  // ── ปักหมุดอำเภอและสถานีในหน้าข้อมูล (Local-First · PDPA Wipeable) ───────
+  Set<String> loadPinnedAmphoes() {
+    final list = _prefs.getStringList(AppConfig.pinnedAmphoesPrefsKey);
+    if (list == null) return <String>{};
+    return list.where((e) => e.trim().isNotEmpty).toSet();
+  }
+
+  Future<void> savePinnedAmphoes(Set<String> amphoes) async {
+    await _prefs.setStringList(
+      AppConfig.pinnedAmphoesPrefsKey,
+      amphoes.toList()..sort(),
+    );
+  }
+
+  Set<String> loadPinnedStations() {
+    final list = _prefs.getStringList(AppConfig.pinnedStationsPrefsKey);
+    if (list == null) return <String>{};
+    return list.where((e) => e.trim().isNotEmpty).toSet();
+  }
+
+  Future<void> savePinnedStations(Set<String> stationCodes) async {
+    await _prefs.setStringList(
+      AppConfig.pinnedStationsPrefsKey,
+      stationCodes.toList()..sort(),
+    );
+  }
+
   // ── สถานะ First-Time Onboarding ──────────────────────────────────────────
   bool loadOnboardingDone() => _prefs.getBool(AppConfig.onboardingDonePrefsKey) ?? false;
 
@@ -133,6 +160,8 @@ class LocalStore {
     await _prefs.remove(AppConfig.subscribedTopicsPrefsKey);
     await _prefs.remove(AppConfig.pinnedLocationPrefsKey);
     await _prefs.remove(AppConfig.savedPlacesPrefsKey);
+    await _prefs.remove(AppConfig.pinnedAmphoesPrefsKey);
+    await _prefs.remove(AppConfig.pinnedStationsPrefsKey);
     await _prefs.remove(AppConfig.onboardingDonePrefsKey);
     await _prefs.remove(AppConfig.communityDeviceSaltKey);
     await _prefs.remove(AppConfig.communityLastReportAtKey);

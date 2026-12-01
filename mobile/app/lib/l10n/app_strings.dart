@@ -18,7 +18,7 @@ class AppStrings {
     // ── App & Navigation ──────────────────────────────────────────────────
     'app_title': {
       'th': 'แจ้งเตือนน้ำท่วมยะลา',
-      'en': 'Yala Flood Warning',
+      'en': 'Yala Flood Alert',
       'zh': '也拉洪水预警',
       'ms': 'Amaran Banjir Yala',
     },
@@ -960,7 +960,7 @@ class AppStrings {
     },
     'onboarding_sheet_title': {
       'th': 'ยินดีต้อนรับสู่แจ้งเตือนน้ำท่วมยะลา',
-      'en': 'Welcome to Yala Flood Watch',
+      'en': 'Welcome to Yala Flood Alert',
       'zh': '欢迎使用也拉府洪水预警',
       'ms': 'Selamat Datang ke Amaran Banjir Yala',
     },
@@ -981,6 +981,48 @@ class AppStrings {
       'en': 'Start Monitoring',
       'zh': '开始监测',
       'ms': 'Mula Pemantauan',
+    },
+    'critical_strip_title': {
+      'th': 'แจ้งเตือนวิกฤต (ระดับ 4–5)',
+      'en': 'Critical Alert (Level 4–5)',
+      'zh': '紧急预警（4–5级）',
+      'ms': 'Amaran Kritikal (Tahap 4–5)',
+    },
+    'critical_strip_hint': {
+      'th': 'แสดงพื้นที่วิกฤตด้านบนสุดเสมอแม้มีการปักหมุดพื้นที่อื่น',
+      'en': 'Critical areas always stay at the top even when other items are pinned.',
+      'zh': '即使置顶其他区域，紧急风险区域仍始终显示在顶部。',
+      'ms': 'Kawasan kritikal sentiasa dipaparkan di atas walaupun item lain disemat.',
+    },
+    'pin_card_tooltip': {
+      'th': 'ปักหมุดขึ้นด้านบน',
+      'en': 'Pin to top',
+      'zh': '置顶显示',
+      'ms': 'Semat ke atas',
+    },
+    'unpin_card_tooltip': {
+      'th': 'ถอนหมุด',
+      'en': 'Unpin',
+      'zh': '取消置顶',
+      'ms': 'Nyahsemat',
+    },
+    'pinned_badge_label': {
+      'th': 'ปักหมุด',
+      'en': 'Pinned',
+      'zh': '已置顶',
+      'ms': 'Disemat',
+    },
+    'pinned_to_top_snack': {
+      'th': 'ปักหมุดไว้ด้านบนแล้ว',
+      'en': 'Pinned to top',
+      'zh': '已置顶到顶部',
+      'ms': 'Disemat ke bahagian atas',
+    },
+    'unpinned_snack': {
+      'th': 'เลิกปักหมุดแล้ว',
+      'en': 'Unpinned',
+      'zh': '已取消置顶',
+      'ms': 'Nyahsemat selesai',
     },
     'family_watch_title': {
       'th': 'พื้นที่บ้านและครอบครัว',
@@ -1817,7 +1859,7 @@ class AppStrings {
           }
         : '';
     return switch (lang) {
-      'en' => 'Yala Flood Watch update for $placeLabel, $amp. Status: Level $level, $lvLabel.$damPart$leadPart $action',
+      'en' => 'Yala Flood Alert update for $placeLabel, $amp. Status: Level $level, $lvLabel.$damPart$leadPart $action',
       'zh' => '也拉府洪水预警播报：$placeLabel，$amp，当前等级第$level级，$lvLabel。$damPart$leadPart$action',
       'ms' => 'Laporan Amaran Banjir Yala bagi $placeLabel, $amp. Tahap $level, $lvLabel.$damPart$leadPart $action',
       _ => 'รายงานสถานการณ์น้ำยะลา สำหรับ$placeLabel อำเภอ$amp ขณะนี้อยู่ในระดับ $level $lvLabel$damPart$leadPart คำแนะนำ: $action',

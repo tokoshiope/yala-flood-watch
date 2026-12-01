@@ -108,15 +108,17 @@ void main() {
   });
 
   group('P0.2 & P0.3 — Compliant Basemap, Multi-Topic FCM & Push Navigation', () {
-    test('map tile URL uses compliant CARTO Light/Dark tiles (never mt1.google.com)', () {
+    test('map tile URL uses compliant OpenStreetMap tiles (never mt1.google.com or API-key-walled CARTO)', () {
       final light = AppConfig.mapTileUrl(isDark: false);
       final dark = AppConfig.mapTileUrl(isDark: true);
       expect(light, startsWith('https://'));
       expect(dark, startsWith('https://'));
-      expect(light, contains('cartocdn.com'));
-      expect(dark, contains('dark_all'));
+      expect(light, contains('tile.openstreetmap.org'));
+      expect(dark, contains('tile.openstreetmap.org'));
       expect(light, isNot(contains('mt1.google.com')));
       expect(dark, isNot(contains('mt1.google.com')));
+      expect(light, isNot(contains('cartocdn.com')));
+      expect(dark, isNot(contains('cartocdn.com')));
     });
 
     test('Multi-topic builder deduplicates primary + family amphoes and defaults to yala_flood_all', () {

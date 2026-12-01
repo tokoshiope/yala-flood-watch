@@ -1,5 +1,5 @@
-// ค่าคงที่ทั้งหมดของแอพ "แจ้งเตือนน้ำท่วมยะลา" (Yala Flood Watch)
-// เฉพาะ จ.ยะลา (รหัส 95) · formula_version = 5 · CARTO/OSM Compliant Tiles + 4 Languages · 0% UGC
+// ค่าคงที่ทั้งหมดของแอพ "แจ้งเตือนน้ำท่วมยะลา" (Yala Flood Alert)
+// เฉพาะ จ.ยะลา (รหัส 95) · formula_version = 5 · OpenStreetMap Compliant Tiles + 4 Languages · 0% UGC
 library;
 
 class AppConfig {
@@ -7,9 +7,9 @@ class AppConfig {
 
   // ── แอพ ────────────────────────────────────────────────────────────────
   static const String appName = 'แจ้งเตือนน้ำท่วมยะลา';
-  static const String appNameEn = 'Yala Flood Watch';
+  static const String appNameEn = 'Yala Flood Alert';
   static const String packageName = 'net.yala.floodapp';
-  static const String appVersion = '1.0.1';
+  static const String appVersion = '1.0.2';
   static const int formulaVersion = 5;
 
   // ── จังหวัดยะลา ────────────────────────────────────────────────────────
@@ -169,6 +169,8 @@ class AppConfig {
   static const String subscribedTopicsPrefsKey = 'yala_flood_subscribed_topics_v2';
   static const String pinnedLocationPrefsKey = 'yala_flood_pinned_location_v1';
   static const String savedPlacesPrefsKey = 'yala_flood_saved_places_v1';
+  static const String pinnedAmphoesPrefsKey = 'yala_flood_pinned_amphoes_v1';
+  static const String pinnedStationsPrefsKey = 'yala_flood_pinned_stations_v1';
   static const String onboardingDonePrefsKey = 'yala_flood_onboarding_done_v1';
   static const String communityDeviceSaltKey = 'yala_flood_community_salt_v1';
   static const String communityLastReportAtKey = 'yala_flood_community_last_report_v1';
@@ -223,26 +225,22 @@ class AppConfig {
       'แอปนี้เป็นเครื่องมือเฝ้าระวังและแจ้งเตือนล่วงหน้าอิสระ ไม่ใช่ช่องทางกู้ภัยหลักของทางราชการ '
       'หากประสบเหตุวิกฤตกรุณาโทร 1784 (ปภ.), 073-203559 (ปภ.ยะลา) หรือ 1669 ทันที';
 
-  // ── Compliant Open Basemap Tiles (CARTO OSM Light/Dark + Offline Disk Cache) ──
-  /// แผนที่ฐาน CARTO Voyager (Light) / Dark Matter (Dark) อ้างอิง OpenStreetMap ถูกกฎหมาย 100%
-  /// แทนที่การดึง tile จาก mt1.google.com โดยตรง และรองรับ Offline Disk Caching
-  static const String cartoLightTileUrl =
-      'https://a.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png';
-  static const String cartoDarkTileUrl =
-      'https://a.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}.png';
+  // ── Compliant Open Basemap Tiles (OpenStreetMap + Dark ColorFilter + Offline Disk Cache v2) ──
+  /// แผนที่ฐาน OpenStreetMap มาตรฐาน (ไม่ต้องใช้ API Key · รองรับ Offline Disk Caching)
+  /// สำหรับ Dark Mode ใช้ GPU ColorFilter บน TileLayer เพื่อให้ใช้แคชชุดเดียวกันและไม่พึ่ง CARTO API Key (LL-020)
+  static const String tileUserAgent = 'YalaFloodAlert/1.0 (net.yala.floodapp)';
+  static const String osmTileUrl = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
+  static const String osmAttribution = '© OpenStreetMap contributors';
 
-  static String mapTileUrl({required bool isDark}) =>
-      isDark ? cartoDarkTileUrl : cartoLightTileUrl;
+  static String mapTileUrl({required bool isDark}) => osmTileUrl;
 
   static const String mapTileAttribution =
-      '© OpenStreetMap contributors · © CARTO · Yala 8 Districts';
+      '© OpenStreetMap contributors · Yala 8 Districts';
 
   /// Google Maps Turn-by-Turn Navigation URL (Free Unlimited Universal Link)
   static String googleMapsDirectionsUrl(double lat, double lng) =>
       'https://www.google.com/maps/dir/?api=1&destination=$lat,$lng&travelmode=driving';
 
   /// คงไว้เพื่อความเข้ากันย้อนหลัง
-  static const String osmTileUrl = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
-  static const String osmAttribution = '© OpenStreetMap contributors';
   static const String googleMapsUrl = 'https://www.google.com/maps/dir/?api=1&destination=';
 }

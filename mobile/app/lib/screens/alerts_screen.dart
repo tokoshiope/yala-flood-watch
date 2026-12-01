@@ -42,7 +42,13 @@ class _AlertsScreenState extends State<AlertsScreen> {
   List<Station> _sortedStations(AlertProvider provider) {
     final list = [...provider.stations];
     list.sort((a, b) {
-      final byRisk = b.riskLevel.severity.compareTo(a.riskLevel.severity);
+      final aPinned = provider.isStationPinned(a.code);
+      final bPinned = provider.isStationPinned(b.code);
+      if (aPinned != bPinned) return aPinned ? -1 : 1;
+
+      final aSev = a.isStale() ? 0 : a.riskLevel.severity;
+      final bSev = b.isStale() ? 0 : b.riskLevel.severity;
+      final byRisk = bSev.compareTo(aSev);
       if (byRisk != 0) return byRisk;
       // เน้นเรียงสถานีที่เหลือระยะถึงตลิ่งน้อยที่สุด (ใกล้ล้นตลิ่ง) ขึ้นก่อน
       final aRem = a.remainingToBank;
@@ -60,15 +66,48 @@ class _AlertsScreenState extends State<AlertsScreen> {
     return list;
   }
 
+  List<AmphoeForecastSummary> _sortedAmphoes(AlertProvider provider) {
+    final list = [...(provider.snapshot?.amphoes ?? const <AmphoeForecastSummary>[])];
+    list.sort((a, b) {
+      final aPinned = provider.isAmphoePinned(a.amphoeTh);
+      final bPinned = provider.isAmphoePinned(b.amphoeTh);
+      if (aPinned != bPinned) return aPinned ? -1 : 1;
+
+      final byLevel = b.level.compareTo(a.level);
+      if (byLevel != 0) return byLevel;
+      final byRain = b.rain24hMaxMm.compareTo(a.rain24hMaxMm);
+      if (byRain != 0) return byRain;
+      return a.amphoeTh.compareTo(b.amphoeTh);
+    });
+    return list;
+  }
+
   @override
   Widget build(BuildContext context) {
     final provider = context.watch<AlertProvider>();
     final strings = provider.strings;
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final focusAmphoe = _focusAmphoeForecast(provider);
-    final amphoeList =
+    final rawAmphoeList =
         provider.snapshot?.amphoes ?? const <AmphoeForecastSummary>[];
+    final amphoeList = _sortedAmphoes(provider);
     final stations = _sortedStations(provider);
+
+    // Life-Safety Critical-Always-Visible Guard:
+    // พื้นที่หรือสถานีสดใด ๆ ที่อยู่ในระดับ 4–5 ต้องแสดงบนสุดของหน้าเสมอ แม้ผู้ใช้ปักหมุดพื้นที่ระดับ 1–2
+    final criticalAmphoes = rawAmphoeList.where((a) => a.level >= 4).toList()
+      ..sort((a, b) {
+        final byLv = b.level.compareTo(a.level);
+        return byLv != 0 ? byLv : a.amphoeTh.compareTo(b.amphoeTh);
+      });
+    final criticalStations = provider.stations
+        .where((s) => !s.isStale() && s.riskLevel.severity >= 4)
+        .toList()
+      ..sort((a, b) {
+        final byLv = b.riskLevel.severity.compareTo(a.riskLevel.severity);
+        return byLv != 0 ? byLv : a.nameTh.compareTo(b.nameTh);
+      });
+    final hasCritical = criticalAmphoes.isNotEmpty || criticalStations.isNotEmpty;
 
     return Scaffold(
       appBar: AppBar(
@@ -92,6 +131,24 @@ class _AlertsScreenState extends State<AlertsScreen> {
       body: ListView(
         padding: const EdgeInsets.fromLTRB(12, 8, 12, 28),
         children: [
+          // 0. Life-Safety Critical Strip (ระดับ 4–5 แสดงบนสุดเสมอ ห้ามถูกบังด้วยการปักหมุดระดับ 1–2)
+          if (hasCritical) ...[
+            _CriticalAlertStrip(
+              criticalAmphoes: criticalAmphoes,
+              criticalStations: criticalStations,
+              strings: strings,
+              onTapStation: (station) {
+                provider.setSelectedStation(station.code);
+                Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) =>
+                        StationDetailScreen(stationCode: station.code),
+                  ),
+                );
+              },
+            ),
+            const SizedBox(height: 10),
+          ],
           if (provider.isOffline)
             Container(
               width: double.infinity,
@@ -213,6 +270,23 @@ class _AlertsScreenState extends State<AlertsScreen> {
               child: _StationRowCard(
                 station: station,
                 strings: strings,
+                pinned: provider.isStationPinned(station.code),
+                onTogglePin: () {
+                  final wasPinned = provider.isStationPinned(station.code);
+                  provider.togglePinnedStation(station.code);
+                  ScaffoldMessenger.of(context)
+                    ..clearSnackBars()
+                    ..showSnackBar(
+                      SnackBar(
+                        duration: const Duration(seconds: 2),
+                        content: Text(
+                          strings.get(
+                            wasPinned ? 'unpinned_snack' : 'pinned_to_top_snack',
+                          ),
+                        ),
+                      ),
+                    );
+                },
                 onTap: () {
                   provider.setSelectedStation(station.code);
                   Navigator.of(context).push(
@@ -226,7 +300,7 @@ class _AlertsScreenState extends State<AlertsScreen> {
             ),
           const SizedBox(height: 8),
 
-          // 4. สรุปสถานการณ์ทั้ง 8 อำเภอ — เน้นเตือนชัดเจนระดับหมู่บ้านและตำบล
+          // 4. สรุปสถานการณ์ทั้ง 8 อำเภอ — เน้นเตือนชัดเจนระดับหมู่บ้านและตำบล (เรียงปักหมุด + ระดับความเสี่ยงมากไปน้อย)
           if (amphoeList.isNotEmpty) ...[
             _SectionHeader(
               icon: Icons.location_city_outlined,
@@ -241,6 +315,25 @@ class _AlertsScreenState extends State<AlertsScreen> {
                   amphoe: amp,
                   provider: provider,
                   strings: strings,
+                  pinned: provider.isAmphoePinned(amp.amphoeTh),
+                  onTogglePin: () {
+                    final wasPinned = provider.isAmphoePinned(amp.amphoeTh);
+                    provider.togglePinnedAmphoe(amp.amphoeTh);
+                    ScaffoldMessenger.of(context)
+                      ..clearSnackBars()
+                      ..showSnackBar(
+                        SnackBar(
+                          duration: const Duration(seconds: 2),
+                          content: Text(
+                            strings.get(
+                              wasPinned
+                                  ? 'unpinned_snack'
+                                  : 'pinned_to_top_snack',
+                            ),
+                          ),
+                        ),
+                      );
+                  },
                 ),
               ),
           ],
@@ -273,6 +366,169 @@ class _SectionHeader extends StatelessWidget {
           ),
         ),
       ],
+    );
+  }
+}
+
+/// แถบแจ้งเตือนวิกฤต (ระดับ 4–5) ที่แสดงบนสุดของหน้า AlertsScreen เสมอตามกฎ Life-Safety
+/// เพื่อไม่ให้การปักหมุดพื้นที่ระดับปกติ (Lv 1–2) บังเหตุวิกฤตในพื้นที่อื่นของ จ.ยะลา
+class _CriticalAlertStrip extends StatelessWidget {
+  const _CriticalAlertStrip({
+    required this.criticalAmphoes,
+    required this.criticalStations,
+    required this.strings,
+    required this.onTapStation,
+  });
+
+  final List<AmphoeForecastSummary> criticalAmphoes;
+  final List<Station> criticalStations;
+  final AppStrings strings;
+  final ValueChanged<Station> onTapStation;
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final bg = isDark ? const Color(0xFF3F1215) : const Color(0xFFFEF2F2);
+    final border = isDark ? const Color(0xFFF87171) : const Color(0xFFDC2626);
+    final titleColor = isDark ? const Color(0xFFFECACA) : const Color(0xFF991B1B);
+    final subColor = isDark ? const Color(0xFFFCA5A5) : const Color(0xFF7F1D1D);
+
+    return Container(
+      key: const Key('critical_alert_strip'),
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: border, width: 1.6),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(Icons.warning_amber_rounded, size: 20, color: border),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      strings.get('critical_strip_title'),
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w900,
+                        color: titleColor,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      strings.get('critical_strip_hint'),
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        color: subColor,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              for (final amp in criticalAmphoes)
+                _CriticalChip(
+                  label:
+                      '${strings.amphoePrefixed(amp.amphoeTh)} · ${strings.alertLevelLabel(amp.level)}',
+                  levelValue: amp.level,
+                ),
+              for (final st in criticalStations)
+                _CriticalChip(
+                  label:
+                      '${strings.stationFullName(st)} · ${strings.riskLevelLabel(st.riskLevel)}',
+                  levelValue: st.riskLevel.severity,
+                  onTap: () => onTapStation(st),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _CriticalChip extends StatelessWidget {
+  const _CriticalChip({
+    required this.label,
+    required this.levelValue,
+    this.onTap,
+  });
+
+  final String label;
+  final int levelValue;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final lv = AlertLevel.fromValue(levelValue.clamp(4, 5));
+    final chip = Container(
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+      decoration: BoxDecoration(
+        color: lv.color,
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          color: lv.onSolidColor,
+          fontSize: 11.5,
+          fontWeight: FontWeight.w800,
+        ),
+      ),
+    );
+    if (onTap == null) return chip;
+    return InkWell(
+      borderRadius: BorderRadius.circular(10),
+      onTap: onTap,
+      child: chip,
+    );
+  }
+}
+
+class _PinnedBadge extends StatelessWidget {
+  const _PinnedBadge({required this.label});
+
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+      decoration: BoxDecoration(
+        color: cs.primaryContainer,
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(Icons.push_pin, size: 11, color: cs.onPrimaryContainer),
+          const SizedBox(width: 3),
+          Text(
+            label,
+            style: TextStyle(
+              fontSize: 10,
+              fontWeight: FontWeight.w800,
+              color: cs.onPrimaryContainer,
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
@@ -822,11 +1078,15 @@ class _AmphoeStatusCard extends StatefulWidget {
     required this.amphoe,
     required this.provider,
     required this.strings,
+    required this.pinned,
+    required this.onTogglePin,
   });
 
   final AmphoeForecastSummary amphoe;
   final AlertProvider provider;
   final AppStrings strings;
+  final bool pinned;
+  final VoidCallback onTogglePin;
 
   @override
   State<_AmphoeStatusCard> createState() => _AmphoeStatusCardState();
@@ -854,22 +1114,45 @@ class _AmphoeStatusCardState extends State<_AmphoeStatusCard> {
         : cs.outlineVariant;
 
     return Card(
+      key: Key('amphoe_card_${widget.amphoe.amphoeTh}'),
+      shape: widget.pinned
+          ? RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+              side: BorderSide(
+                color: cs.primary.withValues(alpha: 0.6),
+                width: 1.5,
+              ),
+            )
+          : null,
       child: Padding(
         padding: const EdgeInsets.all(12),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
               children: [
                 Expanded(
-                  child: Text(
-                    widget.strings.amphoePrefixed(widget.amphoe.amphoeTh),
-                    style: const TextStyle(
-                      fontWeight: FontWeight.w800,
-                      fontSize: 15,
-                    ),
+                  child: Wrap(
+                    spacing: 6,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Text(
+                        widget.strings.amphoePrefixed(widget.amphoe.amphoeTh),
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w800,
+                          fontSize: 15,
+                        ),
+                      ),
+                      if (widget.pinned)
+                        _PinnedBadge(
+                          label: widget.strings.get('pinned_badge_label'),
+                        ),
+                    ],
                   ),
                 ),
+                const SizedBox(width: 6),
                 Container(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 10,
@@ -886,6 +1169,23 @@ class _AmphoeStatusCardState extends State<_AmphoeStatusCard> {
                       fontWeight: FontWeight.w700,
                       fontSize: 11.5,
                     ),
+                  ),
+                ),
+                IconButton(
+                  key: Key('pin_amphoe_${widget.amphoe.amphoeTh}'),
+                  tooltip: widget.strings.get(
+                    widget.pinned ? 'unpin_card_tooltip' : 'pin_card_tooltip',
+                  ),
+                  constraints: const BoxConstraints(
+                    minWidth: 44,
+                    minHeight: 44,
+                  ),
+                  padding: EdgeInsets.zero,
+                  onPressed: widget.onTogglePin,
+                  icon: Icon(
+                    widget.pinned ? Icons.push_pin : Icons.push_pin_outlined,
+                    size: 20,
+                    color: widget.pinned ? cs.primary : cs.onSurfaceVariant,
                   ),
                 ),
               ],
@@ -991,30 +1291,35 @@ class _AmphoeStatusCardState extends State<_AmphoeStatusCard> {
                               ),
                             ),
                             Expanded(
-                              child: Text(
-                                '${widget.strings.villageName(entry.village.moo, entry.village.nameTh, entry.village.nameEn)} '
-                                '(${widget.strings.tumbonName(entry.village.tumbonTh, widget.provider.tumbonEnOf(entry.village.amphoeTh, entry.village.tumbonTh))})',
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w600,
-                                  color: cs.onSurface,
-                                ),
+                              child: Wrap(
+                                spacing: 6,
+                                runSpacing: 2,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: [
+                                  Text(
+                                    '${widget.strings.villageName(entry.village.moo, entry.village.nameTh, entry.village.nameEn)} '
+                                    '(${widget.strings.tumbonName(entry.village.tumbonTh, widget.provider.tumbonEnOf(entry.village.amphoeTh, entry.village.tumbonTh))})',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                      color: cs.onSurface,
+                                    ),
+                                  ),
+                                  if (entry.eval.marginMeters != null)
+                                    Text(
+                                      widget.strings.elevationMarginText(
+                                        entry.eval.marginMeters!,
+                                      ),
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w700,
+                                        color: AlertLevel.fromValue(entry.eval.level)
+                                            .colorFor(Theme.of(context).brightness),
+                                      ),
+                                    ),
+                                ],
                               ),
                             ),
-                            if (entry.eval.marginMeters != null) ...[
-                              const SizedBox(width: 6),
-                              Text(
-                                widget.strings.elevationMarginText(
-                                  entry.eval.marginMeters!,
-                                ),
-                                style: TextStyle(
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w700,
-                                  color: AlertLevel.fromValue(entry.eval.level)
-                                      .colorFor(Theme.of(context).brightness),
-                                ),
-                              ),
-                            ],
                           ],
                         ),
                       ),
@@ -1051,16 +1356,20 @@ class _AmphoeStatusCardState extends State<_AmphoeStatusCard> {
   }
 }
 
-/// แถวสถานีวัดระดับน้ำ — เน้นแสดง "ระยะเหลือถึงตลิ่ง" เป็นตัวเลขหลัก + ป้ายความถี่อัปเดตจริง
+/// แถวสถานีวัดระดับน้ำ — เน้นแสดง "ระยะเหลือถึงตลิ่ง" เป็นตัวเลขหลัก + ป้ายความถี่อัปเดตจริง + ปุ่มปักหมุด
 class _StationRowCard extends StatelessWidget {
   const _StationRowCard({
     required this.station,
     required this.strings,
+    required this.pinned,
+    required this.onTogglePin,
     required this.onTap,
   });
 
   final Station station;
   final AppStrings strings;
+  final bool pinned;
+  final VoidCallback onTogglePin;
   final VoidCallback onTap;
 
   @override
@@ -1095,156 +1404,214 @@ class _StationRowCard extends StatelessWidget {
     }
 
     return Card(
+      key: Key('station_card_${station.code}'),
+      shape: pinned
+          ? RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+              side: BorderSide(
+                color: cs.primary.withValues(alpha: 0.6),
+                width: 1.5,
+              ),
+            )
+          : null,
       child: InkWell(
         borderRadius: BorderRadius.circular(12),
         onTap: onTap,
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(12, 11, 12, 11),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.center,
+          padding: const EdgeInsets.fromLTRB(12, 8, 8, 11),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              CircleAvatar(
-                radius: 20,
-                backgroundColor: displayColor.withValues(alpha: 0.16),
-                child: Icon(station.trend.icon, color: displayColor, size: 22),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      strings.stationFullName(station),
-                      style: const TextStyle(
-                        fontWeight: FontWeight.w800,
-                        fontSize: 14,
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      strings.stationLocation(station),
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: cs.onSurfaceVariant,
-                      ),
-                    ),
-                    const SizedBox(height: 3),
-                    Wrap(
+              // แถวหัวการ์ด: ไอคอนแนวโน้ม + ชื่อสถานี + ป้ายปักหมุด + ปุ่มปักหมุด 44×44pt
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  CircleAvatar(
+                    radius: 18,
+                    backgroundColor: displayColor.withValues(alpha: 0.16),
+                    child: Icon(station.trend.icon, color: displayColor, size: 20),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Wrap(
                       spacing: 6,
                       runSpacing: 3,
                       crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
-                        if (station.displayLevel != null)
-                          Text(
-                            '${strings.get('latest_water_level')} ${station.displayLevel!.toStringAsFixed(2)} ${strings.get('unit_m')}'
-                            '${station.hasBank && station.bankLevel != null ? ' / ${strings.get('bank_label')} ${station.bankLevel!.toStringAsFixed(2)}' : ''}',
-                            style: TextStyle(
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.w600,
-                              color: cs.onSurface,
-                            ),
-                          ),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 6,
-                            vertical: 1.5,
-                          ),
-                          decoration: BoxDecoration(
-                            color: cadenceColor.withValues(alpha: 0.12),
-                            borderRadius: BorderRadius.circular(6),
-                          ),
-                          child: Text(
-                            strings.updateCadenceLabel(cadenceMin),
-                            style: TextStyle(
-                              fontSize: 10,
-                              fontWeight: FontWeight.w700,
-                              color: cadenceColor,
-                            ),
+                        Text(
+                          strings.stationFullName(station),
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w800,
+                            fontSize: 14,
                           ),
                         ),
+                        if (pinned)
+                          _PinnedBadge(
+                            label: strings.get('pinned_badge_label'),
+                          ),
                       ],
                     ),
-                    if (station.datetime != null) ...[
-                      const SizedBox(height: 2),
-                      Text(
-                        '${station.datetime} (${strings.get('updated_tz')})',
-                        style: TextStyle(
-                          fontSize: 10.5,
-                          color: cs.onSurfaceVariant,
-                        ),
+                  ),
+                  IconButton(
+                    key: Key('pin_station_${station.code}'),
+                    tooltip: strings.get(
+                      pinned ? 'unpin_card_tooltip' : 'pin_card_tooltip',
+                    ),
+                    constraints: const BoxConstraints(
+                      minWidth: 44,
+                      minHeight: 44,
+                    ),
+                    padding: EdgeInsets.zero,
+                    onPressed: onTogglePin,
+                    icon: Icon(
+                      pinned ? Icons.push_pin : Icons.push_pin_outlined,
+                      size: 20,
+                      color: pinned ? cs.primary : cs.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 4),
+              // แถวรายละเอียด + ระยะเหลือถึงตลิ่งด้านขวา
+              Padding(
+                padding: const EdgeInsets.only(right: 4),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            strings.stationLocation(station),
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: cs.onSurfaceVariant,
+                            ),
+                          ),
+                          const SizedBox(height: 3),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 3,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              if (station.displayLevel != null)
+                                Text(
+                                  '${strings.get('latest_water_level')} ${station.displayLevel!.toStringAsFixed(2)} ${strings.get('unit_m')}'
+                                  '${station.hasBank && station.bankLevel != null ? ' / ${strings.get('bank_label')} ${station.bankLevel!.toStringAsFixed(2)}' : ''}',
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: cs.onSurface,
+                                  ),
+                                ),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 6,
+                                  vertical: 1.5,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: cadenceColor.withValues(alpha: 0.12),
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                child: Text(
+                                  strings.updateCadenceLabel(cadenceMin),
+                                  style: TextStyle(
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w700,
+                                    color: cadenceColor,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          if (station.datetime != null) ...[
+                            const SizedBox(height: 2),
+                            Text(
+                              '${station.datetime} (${strings.get('updated_tz')})',
+                              style: TextStyle(
+                                fontSize: 10.5,
+                                color: cs.onSurfaceVariant,
+                              ),
+                            ),
+                          ],
+                        ],
                       ),
-                    ],
+                    ),
+                    const SizedBox(width: 10),
+                    // ด้านขวา: เน้นแสดง "ระยะเหลือถึงตลิ่ง" เป็นตัวเลขหลักชัดเจน
+                    Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        if (isStale)
+                          Container(
+                            margin: const EdgeInsets.only(bottom: 3),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: isDark
+                                  ? const Color(0xFF422006)
+                                  : const Color(0xFFFFF7ED),
+                              borderRadius: BorderRadius.circular(6),
+                              border: Border.all(
+                                color: isDark
+                                    ? const Color(0xFFFBBF24)
+                                    : const Color(0xFFF59E0B),
+                              ),
+                            ),
+                            child: Text(
+                              strings.get('stale_station_badge'),
+                              style: TextStyle(
+                                fontSize: 9.5,
+                                fontWeight: FontWeight.w700,
+                                color: isDark
+                                    ? const Color(0xFFFDE68A)
+                                    : const Color(0xFFB45309),
+                              ),
+                            ),
+                          ),
+                        if (remaining != null) ...[
+                          Text(
+                            remaining >= 0
+                                ? strings.get('below_bank_short')
+                                : strings.get('over_bank_short'),
+                            style: TextStyle(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w700,
+                              color: marginColor,
+                            ),
+                          ),
+                          Text(
+                            remaining >= 0
+                                ? '${remaining.toStringAsFixed(2)} ${strings.get('unit_m')}'
+                                : '+${remaining.abs().toStringAsFixed(2)} ${strings.get('unit_m')}',
+                            style: TextStyle(
+                              fontSize: 18,
+                              fontWeight: FontWeight.w900,
+                              color: marginColor,
+                            ),
+                          ),
+                        ] else ...[
+                          Text(
+                            station.displayLevel != null
+                                ? '${station.displayLevel!.toStringAsFixed(2)} ${strings.get('unit_m')}'
+                                : '—',
+                            style: TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w800,
+                              color: displayColor,
+                            ),
+                          ),
+                        ],
+                        const SizedBox(height: 3),
+                        RiskBadge(level: level, compact: true, strings: strings),
+                      ],
+                    ),
                   ],
                 ),
-              ),
-              const SizedBox(width: 10),
-              // ด้านขวา: เน้นแสดง "ระยะเหลือถึงตลิ่ง" เป็นตัวเลขหลักชัดเจน
-              Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  if (isStale)
-                    Container(
-                      margin: const EdgeInsets.only(bottom: 3),
-                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                      decoration: BoxDecoration(
-                        color: isDark
-                            ? const Color(0xFF422006)
-                            : const Color(0xFFFFF7ED),
-                        borderRadius: BorderRadius.circular(6),
-                        border: Border.all(
-                          color: isDark
-                              ? const Color(0xFFFBBF24)
-                              : const Color(0xFFF59E0B),
-                        ),
-                      ),
-                      child: Text(
-                        strings.get('stale_station_badge'),
-                        style: TextStyle(
-                          fontSize: 9.5,
-                          fontWeight: FontWeight.w700,
-                          color: isDark
-                              ? const Color(0xFFFDE68A)
-                              : const Color(0xFFB45309),
-                        ),
-                      ),
-                    ),
-                  if (remaining != null) ...[
-                    Text(
-                      remaining >= 0
-                          ? strings.get('below_bank_short')
-                          : strings.get('over_bank_short'),
-                      style: TextStyle(
-                        fontSize: 10.5,
-                        fontWeight: FontWeight.w700,
-                        color: marginColor,
-                      ),
-                    ),
-                    Text(
-                      remaining >= 0
-                          ? '${remaining.toStringAsFixed(2)} ${strings.get('unit_m')}'
-                          : '+${remaining.abs().toStringAsFixed(2)} ${strings.get('unit_m')}',
-                      style: TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.w900,
-                        color: marginColor,
-                      ),
-                    ),
-                  ] else ...[
-                    Text(
-                      station.displayLevel != null
-                          ? '${station.displayLevel!.toStringAsFixed(2)} ${strings.get('unit_m')}'
-                          : '—',
-                      style: TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w800,
-                        color: displayColor,
-                      ),
-                    ),
-                  ],
-                  const SizedBox(height: 3),
-                  RiskBadge(level: level, compact: true, strings: strings),
-                ],
               ),
             ],
           ),

@@ -1,6 +1,6 @@
 # App Store Connect Metadata & Review Submission Kit (`v1.0.1 Build 11`)
 
-เอกสารคัดลอกวาง (Copy-Paste Ready) สำหรับส่งแอป **แจ้งเตือนน้ำท่วมยะลา (Yala Flood Warning)** ขึ้น Apple App Store พร้อมคำตอบครบทั้ง 6 ข้อตาม **Guideline 2.1 - Information Needed**
+เอกสารคัดลอกวาง (Copy-Paste Ready) สำหรับส่งแอป **แจ้งเตือนน้ำท่วมยะลา (Yala Flood Alert)** ขึ้น Apple App Store พร้อมคำตอบครบทั้ง 6 ข้อตาม **Guideline 2.1 - Information Needed**
 
 ---
 
@@ -10,7 +10,7 @@
 |---|---|
 | **App Name (Thai)** | `แจ้งเตือนน้ำท่วมยะลา` |
 | **Subtitle (Thai, ≤30 chars)** | `แผนที่ระดับน้ำ-ฝน-เขื่อนบางลาง` |
-| **App Name (English)** | `Yala Flood Warning` |
+| **App Name (English)** | `Yala Flood Alert` |
 | **Subtitle (English, ≤30 chars)** | `Early Flood Alerts for Yala` |
 | **Bundle ID** | `net.yala.floodapp` |
 | **Version / Build** | `1.0.1` (Build `11`) |
@@ -51,7 +51,7 @@
 
 ### English
 ```text
-Yala Flood Warning is a 100% free, ad-free civic early flood warning app dedicated exclusively to Yala Province, Thailand (all 8 districts, 58 subdistricts, and 449 villages). No account or sign-in required.
+Yala Flood Alert is a 100% free, ad-free civic early flood warning app dedicated exclusively to Yala Province, Thailand (all 8 districts, 58 subdistricts, and 449 villages). No account or sign-in required.
 
 Key Features:
 • Bang Lang Dam Status — Monitor reservoir storage, water volume, and daily release directly from the top of the Map screen.
@@ -81,7 +81,7 @@ Disclaimer: This is an independent public-interest tool, not an official governm
 ## 5. App Review Notes (Copy-Paste ลงช่อง App Review Information → Notes — ตอบครบทั้ง 6 ข้อ ≤ 4,000 ตัวอักษร)
 
 ```text
-Thank you for reviewing Yala Flood Warning (แจ้งเตือนน้ำท่วมยะลา). Below are all 6 items requested under Guideline 2.1:
+Thank you for reviewing Yala Flood Alert (แจ้งเตือนน้ำท่วมยะลา). Below are all 6 items requested under Guideline 2.1:
 
 1. Physical Device Screen Recording:
 - Video URL (physical iPhone, latest iOS): [PASTE VIDEO LINK HERE]
@@ -106,7 +106,7 @@ Thank you for reviewing Yala Flood Warning (แจ้งเตือนน้ำ
 - Open-Meteo Weather & GloFAS v4 (CC BY 4.0 — https://open-meteo.com): 24-72h rain & 7-day river discharge forecasts.
 - GitHub Actions + Supabase Storage CDN: Signed read-only JSON snapshots updated every 10 min (CDN-first client fetch).
 - Firebase Cloud Messaging (FCM)/APNs: Anonymous district-topic alerts (no accounts/PII).
-- CARTO / OpenStreetMap public basemap tiles (ODbL / CC BY 3.0) with bounded local disk caching, plus standard external links (tel:, Google Maps Directions URL, official LINE/Facebook).
+- OpenStreetMap public basemap tiles (ODbL) with bounded local disk caching, plus standard external links (tel:, Google Maps Directions URL, official LINE/Facebook).
 
 5. Regional Differences:
 - Identical across all regions/countries with no geo-blocking. Monitoring data covers Yala Province, Thailand (code 95).
