@@ -3,9 +3,10 @@
 
 Upload order (fail-closed, zero torn reads):
   1. Verify local latest.json SHA-256 matches manifest.json content_hash.
-  2. Upload immutable snapshot-<ts>-<hash>.json  (Cache-Control: max-age=31536000, immutable)
-  3. Upload latest.json                           (Cache-Control: max-age=300)
-  4. Upload manifest.json LAST                    (Cache-Control: max-age=120)
+  2. Upload immutable history/snapshot-<ts>-<hash>.json  (Cache-Control: max-age=31536000, immutable)
+  3. Upload latest.json                                  (Cache-Control: max-age=120)
+  4. Upload manifest.json LAST                           (Cache-Control: max-age=60)
+  5. Best-effort prune old history/ snapshots (default keep 72 = 12h at 10-min cadence).
 
 Usage:
   python backend/publish_supabase.py --snapshot-dir backend/output --dry-run
@@ -16,7 +17,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
+import urllib.parse
 from pathlib import Path
 
 import requests
@@ -24,6 +27,14 @@ import requests
 BASE_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(BASE_DIR))
 import pipeline as P  # noqa: E402
+
+HISTORY_PREFIX = "history"
+HISTORY_RETENTION_COUNT = 72  # 12 hours of 10-min snapshots (~24 MB max on Shared Supabase)
+STORAGE_LIST_PAGE_SIZE = 100
+STORAGE_REMOVE_BATCH_SIZE = 1000
+
+SAFE_BUCKET_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,62}$")
+SAFE_HISTORY_SNAPSHOT_RE = re.compile(r"^snapshot-\d{8}-\d{6}-[a-f0-9]{8,64}\.json$")
 
 
 def verify_snapshot_bundle(snapshot_dir: Path) -> tuple[dict, Path, Path, Path]:
@@ -97,11 +108,162 @@ def _purge_expired_reports(supabase_url: str, service_key: str) -> int | None:
     return None
 
 
-def publish(snapshot_dir: Path, bucket: str = "snapshots", dry_run: bool = False) -> int:
+def _validate_history_snapshot_name(name: str) -> str:
+    """Validate a single object name listed under `history/` and return its safe `history/<name>` path."""
+    if not isinstance(name, str) or not name:
+        raise ValueError(f"Invalid empty history object name: {name!r}")
+    if ".." in name or "/" in name or "\\" in name:
+        raise ValueError(f"Unsafe path segment in history object name: {name!r}")
+    if not SAFE_HISTORY_SNAPSHOT_RE.fullmatch(name):
+        raise ValueError(f"Non-snapshot object under {HISTORY_PREFIX}/: {name!r}")
+    object_path = f"{HISTORY_PREFIX}/{name}"
+    if not object_path.startswith(f"{HISTORY_PREFIX}/") or object_path.count("/") != 1:
+        raise ValueError(f"Object escaped {HISTORY_PREFIX}/ prefix: {object_path!r}")
+    return object_path
+
+
+def _list_history_objects(
+    supabase_url: str,
+    service_key: str,
+    bucket: str,
+) -> list[dict]:
+    """List objects under `history/` via Supabase Storage API with pagination."""
+    base = supabase_url.strip().rstrip("/")
+    if not base.startswith("https://"):
+        raise ValueError("SUPABASE_URL must use https://")
+    if not SAFE_BUCKET_RE.fullmatch(bucket):
+        raise ValueError(f"Invalid Supabase bucket name: {bucket!r}")
+
+    quoted_bucket = urllib.parse.quote(bucket, safe="")
+    url = f"{base}/storage/v1/object/list/{quoted_bucket}"
+    headers = {
+        "Authorization": f"Bearer {service_key}",
+        "apikey": service_key,
+        "Content-Type": "application/json",
+    }
+
+    items: list[dict] = []
+    offset = 0
+    while True:
+        payload = {
+            "prefix": HISTORY_PREFIX,
+            "limit": STORAGE_LIST_PAGE_SIZE,
+            "offset": offset,
+            "sortBy": {"column": "name", "order": "asc"},
+        }
+        resp = requests.post(url, headers=headers, json=payload, timeout=20)
+        if resp.status_code != 200:
+            raise RuntimeError(
+                f"Supabase Storage list failed ({resp.status_code}) for {bucket}/{HISTORY_PREFIX}: {resp.text[:200]}"
+            )
+        page = resp.json()
+        if not isinstance(page, list) or any(not isinstance(row, dict) for row in page):
+            raise ValueError(f"Unexpected Storage listing response for {bucket}/{HISTORY_PREFIX}")
+        items.extend(page)
+        if len(page) < STORAGE_LIST_PAGE_SIZE:
+            return items
+        offset += STORAGE_LIST_PAGE_SIZE
+
+
+def prune_snapshot_history(
+    supabase_url: str,
+    service_key: str,
+    bucket: str,
+    current_snapshot_name: str,
+    keep_count: int = HISTORY_RETENTION_COUNT,
+    dry_run: bool = False,
+) -> dict:
+    """Keep the newest `keep_count` snapshots under `history/` and batch-delete older ones.
+
+    Safety invariants:
+      - NEVER deletes `history/{current_snapshot_name}` (even if sort order differs).
+      - NEVER touches any path outside `history/` (never deletes `latest.json`, `manifest.json`, etc.).
+      - Strictly validates every object name before issuing any DELETE request.
+    """
+    base = supabase_url.strip().rstrip("/")
+    if not base.startswith("https://"):
+        raise ValueError("SUPABASE_URL must use https://")
+    if not service_key.strip():
+        raise ValueError("SUPABASE_SERVICE_ROLE_KEY is required")
+    if not SAFE_BUCKET_RE.fullmatch(bucket):
+        raise ValueError(f"Invalid Supabase bucket name: {bucket!r}")
+    if not isinstance(keep_count, int) or isinstance(keep_count, bool) or keep_count < 1:
+        raise ValueError(f"keep_count must be a positive integer >= 1, got {keep_count!r}")
+    if (
+        not isinstance(current_snapshot_name, str)
+        or not current_snapshot_name
+        or ".." in current_snapshot_name
+        or "/" in current_snapshot_name
+        or "\\" in current_snapshot_name
+    ):
+        raise ValueError(f"Unsafe current_snapshot_name: {current_snapshot_name!r}")
+
+    listed = _list_history_objects(base, service_key, bucket)
+    snapshot_names: list[str] = []
+    for item in listed:
+        name = item.get("name")
+        if name == ".emptyFolderPlaceholder":
+            continue
+        _validate_history_snapshot_name(name)
+        snapshot_names.append(name)
+
+    unique_names = sorted(set(snapshot_names), reverse=True)
+    newest = unique_names[:keep_count]
+    keep = set(newest)
+    if current_snapshot_name in unique_names and current_snapshot_name not in keep:
+        if newest:
+            keep.remove(newest[-1])
+        keep.add(current_snapshot_name)
+
+    to_delete_names = sorted(n for n in unique_names if n not in keep and n != current_snapshot_name)
+    delete_paths: list[str] = []
+    for name in to_delete_names:
+        obj_path = _validate_history_snapshot_name(name)
+        if obj_path == f"{HISTORY_PREFIX}/{current_snapshot_name}":
+            continue
+        delete_paths.append(obj_path)
+
+    if delete_paths and not dry_run:
+        quoted_bucket = urllib.parse.quote(bucket, safe="")
+        url = f"{base}/storage/v1/object/{quoted_bucket}"
+        headers = {
+            "Authorization": f"Bearer {service_key}",
+            "apikey": service_key,
+            "Content-Type": "application/json",
+        }
+        for offset in range(0, len(delete_paths), STORAGE_REMOVE_BATCH_SIZE):
+            batch = delete_paths[offset : offset + STORAGE_REMOVE_BATCH_SIZE]
+            resp = requests.delete(url, headers=headers, json={"prefixes": batch}, timeout=20)
+            if resp.status_code not in (200, 201, 204):
+                raise RuntimeError(
+                    f"Supabase Storage delete failed ({resp.status_code}) for {bucket}: {resp.text[:200]}"
+                )
+
+    return {
+        "bucket": bucket,
+        "current_snapshot": current_snapshot_name,
+        "keep_count": keep_count,
+        "retained": sorted(f"{HISTORY_PREFIX}/{n}" for n in keep),
+        "deleted": delete_paths,
+        "dry_run": dry_run,
+    }
+
+
+def publish(
+    snapshot_dir: Path,
+    bucket: str = "snapshots",
+    dry_run: bool = False,
+    keep_history: int = HISTORY_RETENTION_COUNT,
+) -> int:
     try:
+        if not isinstance(keep_history, int) or isinstance(keep_history, bool) or keep_history < 1:
+            raise P.ValidationError(f"keep_history must be a positive integer >= 1, got {keep_history!r}")
+        if not SAFE_BUCKET_RE.fullmatch(bucket):
+            raise P.ValidationError(f"Invalid Supabase bucket name: {bucket!r}")
+
         manifest, snap_path, latest_path, manifest_path = verify_snapshot_bundle(snapshot_dir)
         uploads = [
-            (f"history/{snap_path.name}", snap_path, "public, max-age=31536000, immutable"),
+            (f"{HISTORY_PREFIX}/{snap_path.name}", snap_path, "public, max-age=31536000, immutable"),
             ("latest.json", latest_path, "public, max-age=120, stale-while-revalidate=300"),
             ("manifest.json", manifest_path, "public, max-age=60"),
         ]
@@ -109,7 +271,7 @@ def publish(snapshot_dir: Path, bucket: str = "snapshots", dry_run: bool = False
             print(
                 f"DRY_RUN_OK bucket={bucket} hash={manifest['content_hash'][:12]} "
                 f"stations={manifest.get('count')} amphoes={manifest.get('amphoe_count')} "
-                f"files={[u[0] for u in uploads]}"
+                f"keep_history={keep_history} files={[u[0] for u in uploads]}"
             )
             return 0
 
@@ -124,9 +286,33 @@ def publish(snapshot_dir: Path, bucket: str = "snapshots", dry_run: bool = False
         for obj_path, fpath, cc in uploads:
             _upload_object(supabase_url, service_key, bucket, obj_path, fpath, cc)
 
+        prune_note = ""
+        try:
+            prune_report = prune_snapshot_history(
+                supabase_url=supabase_url,
+                service_key=service_key,
+                bucket=bucket,
+                current_snapshot_name=snap_path.name,
+                keep_count=keep_history,
+                dry_run=False,
+            )
+            prune_note = (
+                f" pruned_history={len(prune_report['deleted'])}"
+                f" retained_history={len(prune_report['retained'])}"
+            )
+        except Exception as prune_exc:
+            print(
+                f"PRUNE_WARNING bucket={bucket} keep_history={keep_history} error={prune_exc}",
+                file=sys.stderr,
+            )
+            prune_note = " prune_warning=1"
+
         purged = _purge_expired_reports(supabase_url, service_key)
         purge_note = f" purged_expired_reports={purged}" if purged is not None else ""
-        print(f"PUBLISHED_OK bucket={bucket} hash={manifest['content_hash'][:12]} files={len(uploads)}{purge_note}")
+        print(
+            f"PUBLISHED_OK bucket={bucket} hash={manifest['content_hash'][:12]} "
+            f"files={len(uploads)}{prune_note}{purge_note}"
+        )
         return 0
     except Exception as e:
         print(f"PUBLISH_FAIL_CLOSED: {e}", file=sys.stderr)
@@ -137,9 +323,15 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Atomic Supabase Storage CDN Publisher")
     parser.add_argument("--snapshot-dir", default=str(BASE_DIR / "output"))
     parser.add_argument("--bucket", default="snapshots")
+    parser.add_argument("--keep-history", type=int, default=HISTORY_RETENTION_COUNT)
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv if argv is not None else sys.argv[1:])
-    return publish(Path(args.snapshot_dir), bucket=args.bucket, dry_run=args.dry_run)
+    return publish(
+        Path(args.snapshot_dir),
+        bucket=args.bucket,
+        dry_run=args.dry_run,
+        keep_history=args.keep_history,
+    )
 
 
 if __name__ == "__main__":
