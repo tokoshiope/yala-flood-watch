@@ -225,8 +225,8 @@
 - **เหตุผล:** ป้องกัน Storage เต็มใน ~2 สัปดาห์ (+48.5 MB/วัน จากการอัปโหลดทุก 10 นาทีโดยไม่ลบ) และปิด Security Advisor ERROR ข้ามแอปบน Shared Supabase Project #2
 - **กระทบ:** `backend/publish_supabase.py`, `backend/tests/test_publish_supabase.py`, `supabase/migrations/0002_drop_legacy_ugc_view.sql`, `docs/tasks.md`, `docs/decisions.md`, `docs/lessons-learned.md`
 
-## DEC-026 — ปิด 5 HIGH Life-Safety Findings (Product Readiness Audit 2026-11-29) สำหรับ Build 1.0.1 (12)
-- **วันที่:** 2026-12-01 · **สถานะ:** ✅ `Approved by Founder · Implemented & Self-Verified · Pending Independent QA + User Tester Sign-Off`
+## DEC-026 — ปิด 5 HIGH Life-Safety Findings (Product Readiness Audit 2026-11-29) สำหรับ Build 1.0.2 (12)
+- **วันที่:** 2026-12-01 · **สถานะ:** ✅ `Gate 3 Approved & Uploaded to App Store Connect / TestFlight 1.0.2 (Build 12)` *(App Store Connect ยืนยันว่า train `1.0.1` ถูก Approve แล้ว จึงขึ้นเวอร์ชันใหม่เป็น `1.0.2+12`)*
 - **การตัดสินใจ:** ปิดครบทั้ง 5 HIGH Life-Safety Findings จาก `docs/qa/audit-2026-11-29-product-readiness.md` โดยคง `formula_version = 5` และนโยบาย 0% UGC / 0% Server PII:
   1. **HIGH-1 (Telemetry Freshness & Stale Overflow):** `validate()` ปฏิเสธสถานีที่ระดับน้ำว่าง (`level_msl is None`), บล็อก `situation_level >= 5` เมื่อ `stale=True` ทั้ง Python/Dart, เลือกสถานีสดเป็น governing station, ส่งต่อ `stale` ใน `Station.fromSnapshotJson`, และงดสร้างแจ้งเตือนใหม่เมื่อ `AlertProvider` อ่านแคชออฟไลน์
   2. **HIGH-2 (CDN Integrity & Anti-Rollback):** เพิ่ม `snapshot_sha256` (raw bytes) + `snapshot_path` pointer ใน `manifest.json`, ตรวจใน `publish_supabase.py`, และให้ `SnapshotService` ตรวจ SHA-256 จริง (`sha256_util.dart`) + `schema_version == 2` + parse model + anti-rollback ก่อนเขียนแคช
