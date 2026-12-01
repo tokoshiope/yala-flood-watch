@@ -58,3 +58,9 @@
 | **Evacuation Shelters (City — 5 sites)** | TK Park ยะลา, รร.เทศบาล 2, รร.เทศบาล 3, มัสยิดกลาง จ.ยะลา, วัดนิโรธสังฆาราม | กรมประชาสัมพันธ์ / เทศบาลนครยะลา / สำนักงานพระพุทธศาสนาแห่งชาติ (onab.go.th) | `verified` (with call-before-travel notice) |
 | **Evacuation Shelters (Outer 7 Amphoes — 7 sites)** | วัดรังสิตาวาส (รามัน) + 6 amphoe municipal/district halls | แผนเผชิญเหตุอุทกภัย จ.ยะลา & รายงานอุทกภัย พ.ศ. 2567–2568 | **`is_historical_unconfirmed: true`** (explicit badge shown in UI) |
 | **Evacuation & Flood Safety Guide (`guide_screen.dart` & `web/guide.html`)** | 72-hour emergency kit, electrical/gas cutoff, flash-flood avoidance, vulnerable group priority, post-flood hygiene | คู่มือปฏิบัติตนเมื่อเกิดอุทกภัย กรมป้องกันและบรรเทาสาธารณภัย (ปภ.) กระทรวงมหาดไทย & แนวทางความปลอดภัยด้านสุขภาพในภาวะน้ำท่วม กระทรวงสาธารณสุข / สพฉ. 1669 | `verified` (standard Thai civil-defense guidance; zero invented numbers) |
+
+### หมายเหตุจากการทบทวน 2026-11-29
+
+- **CARTO Basemaps** เครดิตและสิทธิ์ข้อมูลในตาราง §3 ควรอ่านคู่กับ [เงื่อนไขบริการ Basemaps ของ CARTO](https://carto.com/legal/basemap-terms/) ซึ่งระบุเงื่อนไข API key การระบุที่มา และโควตา ยังรอยืนยันสิทธิ์และเงื่อนไข cache ของ tile endpoint ใน build ที่ใช้อยู่
+- **ศูนย์พักพิง** สถานะ `verified` ของรายชื่อ 5 แห่งในเมืองอ้างถึงตัวสถานที่ การเปิดรับในเหตุปัจจุบันต้องตรวจตามเหตุ และพิกัดหน้าประตูยังอยู่ในรายการขอยืนยันตาม [หนังสือขอข้อมูลจาก ปภ.ยะลา](launch/ddpm-yala-verification-letter.md#ตารางตรวจสอบและกรอกข้อมูลยืนยัน-8-อำเภอ-จยะลา)
+- **ข้อความไฟฟ้าใน Push ระดับ 4** รอ ปภ.ยะลา และหน่วยงานที่เกี่ยวข้องทบทวนถ้อยคำที่แสดงจริง โดยเทียบ [คำแนะนำ PEA เรื่องไฟฟ้าช่วงน้ำท่วม](https://www.pea.co.th/news/corporate-news/2475) แหล่งอ้างอิงส่วนนี้ใช้ประกอบการทบทวน รายการคำแนะนำในแอปยังอยู่ในขอบเขตงานถัดไป

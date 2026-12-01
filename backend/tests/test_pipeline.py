@@ -549,8 +549,15 @@ def test_notify_fcm_tags_rain_dam_early_warning_on_amphoe_and_provincial_topics(
 
 def test_banglang_high_inflow_surge_triggers_early_dam_signal():
     # Nov 2024: storage still 51%, release normal, but inflow surges to 130.98 MCM/day -> D = 0.75!
-    dam = {"storage_percent": 51.0, "released_daily_mcm": 8.0, "spilled_mcm": 0.0, "inflow_daily_mcm": 130.98}
-    d_sig, spilled, lead, inflow = P.compute_dam_signal(dam, "เมืองยะลา")
+    now = datetime(2026, 12, 1, 14, 0, tzinfo=P.ICT)
+    dam = {
+        "hourly_observed_at": "2026-12-01 13:00:00",
+        "storage_percent": 51.0,
+        "released_daily_mcm": 8.0,
+        "spilled_mcm": 0.0,
+        "inflow_daily_mcm": 130.98,
+    }
+    d_sig, spilled, lead, inflow = P.compute_dam_signal(dam, "เมืองยะลา", now=now)
     assert d_sig == 0.75
     assert spilled is False
     assert lead == "6–12 ชม."

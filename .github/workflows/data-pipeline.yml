@@ -27,7 +27,7 @@ jobs:
         env:
           OPS_HEARTBEAT_URL: ${{ secrets.OPS_HEARTBEAT_URL }}
           OPS_ALERT_WEBHOOK_URL: ${{ secrets.OPS_ALERT_WEBHOOK_URL }}
-        run: python backend/pipeline.py --sync-mobile-asset
+        run: python backend/pipeline.py --sync-mobile-asset --skip-ok-heartbeat
       - name: Verify Snapshot Bundle (Dry-Run)
         run: python backend/publish_supabase.py --snapshot-dir backend/output --dry-run
       - name: Verify FCM Push Payload (Dry-Run)
@@ -63,6 +63,7 @@ jobs:
           key: fcm-state-${{ github.run_id }}
           restore-keys: |
             fcm-state-
+          save-always: true
       - name: Dispatch FCM Topic Push Alerts (when Firebase secret configured)
         if: steps.config.outputs.has_firebase == 'true'
         env:
@@ -70,6 +71,12 @@ jobs:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
         run: python backend/notify_fcm.py --snapshot-dir backend/output --state-file backend/output/fcm_state.json
+      - name: Send Post-Publish Ops Heartbeat
+        if: success()
+        env:
+          OPS_HEARTBEAT_URL: ${{ secrets.OPS_HEARTBEAT_URL }}
+          OPS_ALERT_WEBHOOK_URL: ${{ secrets.OPS_ALERT_WEBHOOK_URL }}
+        run: python backend/pipeline.py --ping-heartbeat
       - name: Upload snapshot artifacts
         if: success()
         uses: actions/upload-artifact@v4

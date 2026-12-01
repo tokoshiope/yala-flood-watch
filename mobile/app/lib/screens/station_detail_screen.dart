@@ -91,6 +91,49 @@ class _StationDetailScreenState extends State<StationDetailScreen> {
       body: ListView(
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
         children: [
+          if (provider.isOffline)
+            Container(
+              width: double.infinity,
+              margin: const EdgeInsets.only(bottom: 10),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(
+                color: Theme.of(context).brightness == Brightness.dark
+                    ? const Color(0xFF422006)
+                    : const Color(0xFFFFF7ED),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: Theme.of(context).brightness == Brightness.dark
+                      ? const Color(0xFFFBBF24)
+                      : const Color(0xFFF59E0B),
+                ),
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.wifi_off,
+                    size: 18,
+                    color: Theme.of(context).brightness == Brightness.dark
+                        ? const Color(0xFFFDE68A)
+                        : const Color(0xFFB45309),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      provider.lastUpdated != null
+                          ? '${strings.get('offline_cached_banner')} (${strings.formatTime(provider.lastUpdated!)})'
+                          : strings.get('offline_cached_banner'),
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w700,
+                        color: Theme.of(context).brightness == Brightness.dark
+                            ? const Color(0xFFFDE68A)
+                            : const Color(0xFF92400E),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
           _HeaderCard(station: station, strings: strings),
           const SizedBox(height: 12),
           _LevelCard(station: station, strings: strings),
@@ -157,7 +200,7 @@ class _HeaderCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final level = station.riskLevel;
+    final level = station.isStale() ? RiskLevel.unknown : station.riskLevel;
     final brightness = Theme.of(context).brightness;
     return Card(
       color: level.colorFor(brightness).withValues(
@@ -205,14 +248,18 @@ class _LevelCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final brightness = Theme.of(context).brightness;
     final isDark = brightness == Brightness.dark;
-    final level = station.riskLevel;
+    final cs = Theme.of(context).colorScheme;
+    final isStale = station.isStale();
+    final level = isStale ? RiskLevel.unknown : station.riskLevel;
     final displayColor = level.colorFor(brightness);
     final wl = station.displayLevel;
     final remaining = station.remainingToBank;
     final cadenceMin = station.effectiveUpdateIntervalMinutes;
 
     final Color marginColor;
-    if (remaining != null) {
+    if (isStale) {
+      marginColor = cs.onSurfaceVariant;
+    } else if (remaining != null) {
       if (remaining <= 0) {
         marginColor = isDark ? const Color(0xFFFF6B6B) : const Color(0xFFB71C1C);
       } else if (remaining <= 1.0) {
@@ -235,6 +282,33 @@ class _LevelCard extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  if (isStale) ...[
+                    Container(
+                      margin: const EdgeInsets.only(bottom: 6),
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: isDark
+                            ? const Color(0xFF422006)
+                            : const Color(0xFFFFF7ED),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(
+                          color: isDark
+                              ? const Color(0xFFFBBF24)
+                              : const Color(0xFFF59E0B),
+                        ),
+                      ),
+                      child: Text(
+                        strings.get('stale_station_badge'),
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          color: isDark
+                              ? const Color(0xFFFDE68A)
+                              : const Color(0xFFB45309),
+                        ),
+                      ),
+                    ),
+                  ],
                   if (remaining != null) ...[
                     Text(
                       remaining >= 0
@@ -395,13 +469,15 @@ class _BankCard extends StatelessWidget {
                 strings.remainingToBankText(remaining),
                 style: TextStyle(
                   fontWeight: FontWeight.w700,
-                  color: remaining >= 0
-                      ? (isDark
-                          ? const Color(0xFF66BB6A)
-                          : const Color(0xFF2E7D32))
-                      : (isDark
-                          ? const Color(0xFFFF6B6B)
-                          : const Color(0xFFC62828)),
+                  color: station.isStale()
+                      ? Theme.of(context).colorScheme.onSurfaceVariant
+                      : (remaining >= 0
+                          ? (isDark
+                              ? const Color(0xFF66BB6A)
+                              : const Color(0xFF2E7D32))
+                          : (isDark
+                              ? const Color(0xFFFF6B6B)
+                              : const Color(0xFFC62828))),
                 ),
               ),
             ],
@@ -447,7 +523,9 @@ class _BankBar extends StatelessWidget {
                 FractionallySizedBox(
                   widthFactor: ratio,
                   child: Container(
-                    color: station.riskLevel
+                    color: (station.isStale()
+                            ? RiskLevel.unknown
+                            : station.riskLevel)
                         .colorFor(Theme.of(context).brightness),
                   ),
                 ),
@@ -896,7 +974,10 @@ class _LevelTrendPainter extends CustomPainter {
     }
 
     // เส้นกราฟระดับน้ำ + แรเงาใต้กราฟ
-    final lineColor = station.riskLevel.colorFor(
+    final lineColor = (station.isStale()
+            ? RiskLevel.unknown
+            : station.riskLevel)
+        .colorFor(
       isDark ? Brightness.dark : Brightness.light,
     );
     final offsets = <Offset>[];
@@ -1184,7 +1265,7 @@ class _GuidanceCard extends StatelessWidget {
             const SizedBox(height: 8),
             Text(
               strings.stationGuidance(
-                station.riskLevel,
+                station.isStale() ? RiskLevel.unknown : station.riskLevel,
                 station.amphoeTh ?? '',
               ),
             ),

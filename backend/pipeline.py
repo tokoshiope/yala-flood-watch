@@ -66,6 +66,8 @@ HTTP_RETRY_BACKOFF = 0.9
 # RID stations report hourly; HII/EGAT report every 10-30 min -> 60 min station freshness threshold
 MAX_STALE_MINUTES = 60
 RAIN_STALE_MINUTES = 90
+DAM_HOURLY_STALE_HOURS = 12
+DAM_DAILY_STALE_HOURS = 48
 YALA_BBOX = (5.5, 7.2, 100.5, 101.9)  # lat_min, lat_max, lon_min, lon_max
 ICT = ZoneInfo("Asia/Bangkok")  # UTC+7
 USER_AGENT = "yala-flood-watch-pipeline/5.0 (+civic-open-data)"
@@ -88,7 +90,7 @@ LEVEL_META = {
     1: {"label_th": "ปกติ", "color": "#2E7D32", "action_th": "ติดตามข่าวสารพยากรณ์อากาศและสถานการณ์น้ำตามปกติ"},
     2: {"label_th": "เฝ้าระวัง", "color": "#F9A825", "action_th": "ติดตามประกาศอย่างใกล้ชิด เตรียมสิ่งของจำเป็น ยาประจำตัว และสำรองพลังงานอุปกรณ์สื่อสาร"},
     3: {"label_th": "เตือนภัย", "color": "#EF6C00", "action_th": "ขนย้ายทรัพย์สินขึ้นที่สูง ตรวจสอบเส้นทางปลอดภัย และเตรียมแผนอพยพกลุ่มเปราะบาง"},
-    4: {"label_th": "เตือนภัยสูง", "color": "#E53935", "action_th": "เตรียมพร้อมอพยพทันที ตัดกระแสไฟฟ้าชั้นล่างหากน้ำเริ่มเข้าพื้นที่ และติดตามประกาศ ปภ.ยะลา (073-203559)"},
+    4: {"label_th": "เตือนภัยสูง", "color": "#E53935", "action_th": "เตรียมพร้อมอพยพทันที สับเบรกเกอร์ตัดไฟก่อนน้ำเข้าถึงตัวบ้านขณะมือและพื้นยังแห้ง ห้ามสัมผัสอุปกรณ์ไฟฟ้าขณะเปียกหรือยืนแช่น้ำ (กฟภ. 1129) และติดตามประกาศ ปภ.ยะลา (073-203559)"},
     5: {"label_th": "อันตราย", "color": "#B71C1C", "action_th": "อพยพทันทีไปยังศูนย์พักพิงชั่วคราวที่ปลอดภัย หากต้องการความช่วยเหลือเร่งด่วน โทร. 1784, 073-203559 หรือ 1669"},
 }
 
@@ -614,12 +616,63 @@ def fetch_glofas_flood() -> list[dict]:
 
 # ── Formula v5 Core Engine (Unified Impact-Based Early Warning · 100% Parity with Dart) ──
 
-def compute_dam_signal(dam: dict | None, amphoe: str) -> tuple[float, bool, str | None, float]:
+def _parse_ict_datetime(raw: Any) -> datetime | None:
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    text = raw.strip()
+    try:
+        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        return _ict(dt)
+    except ValueError:
+        pass
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
+        try:
+            return _ict(datetime.strptime(text, fmt))
+        except ValueError:
+            continue
+    return None
+
+
+def is_dam_stale(dam: dict | None, now: datetime | None = None) -> bool:
+    """Return True (fail-closed) unless Bang Lang Dam telemetry has at least one valid fresh timestamp."""
+    if not dam:
+        return True
+    if dam.get("stale") is True:
+        return True
+    hourly_raw = dam.get("hourly_observed_at")
+    daily_raw = dam.get("daily_observed_at")
+    if not hourly_raw and not daily_raw:
+        return True
+
+    now_ict = _ict(now or datetime.now(ICT))
+    if hourly_raw:
+        h_dt = _parse_ict_datetime(hourly_raw)
+        if h_dt is not None:
+            age_h = (now_ict - h_dt).total_seconds() / 3600.0
+            if -0.25 <= age_h <= DAM_HOURLY_STALE_HOURS:
+                return False
+    if daily_raw:
+        d_dt = _parse_ict_datetime(daily_raw)
+        if d_dt is not None:
+            age_h = (now_ict - d_dt).total_seconds() / 3600.0
+            if -0.25 <= age_h <= DAM_DAILY_STALE_HOURS:
+                return False
+    return True
+
+
+def compute_dam_signal(
+    dam: dict | None,
+    amphoe: str,
+    now: datetime | None = None,
+) -> tuple[float, bool, str | None, float]:
     """Compute D (0..1), spillway_active, downstream lead_time, and inflow_daily_mcm for an amphoe.
-    Incorporates Bang Lang Dam inflow surge per research §2.1 (Nov 2024: 130.98 MCM/day)."""
+    Incorporates Bang Lang Dam inflow surge per research §2.1 (Nov 2024: 130.98 MCM/day).
+    Stale dam telemetry is suppressed fail-closed so aged readings never trigger downstream alerts."""
     lead = BANGLANG_DOWNSTREAM_LEAD_TIME.get(amphoe)
     if not lead or not dam:
         return 0.0, False, lead, 0.0
+    if is_dam_stale(dam, now=now):
+        return 0.0, False, None, 0.0
     spilled = _to_float(dam.get("spilled_mcm")) or 0.0
     storage_pct = _to_float(dam.get("storage_percent")) or 0.0
     released_daily = _to_float(dam.get("released_daily_mcm")) or 0.0
@@ -646,6 +699,7 @@ def compute_alert_v5(
     situation_level: int | None,
     stale: bool,
     datum_unverified: bool = False,
+    delta_hours: float | None = 1.0,
     rain_1h_mm: float = 0.0,
     rain_24h_mm: float = 0.0,
     rain_72h_mm: float = 0.0,
@@ -709,6 +763,10 @@ def compute_alert_v5(
         mid_m = (watch + crit) / 2.0
         high_m = (mid_m + crit) / 2.0
 
+    dh_per_h: float | None = None
+    if delta_hours is not None and delta_hours > 0 and not stale and level_msl is not None and previous_msl is not None:
+        dh_per_h = round(dh / delta_hours, 4)
+
     time_to_bank_h: float | None = None
     if (
         not datum_unverified
@@ -716,9 +774,10 @@ def compute_alert_v5(
         and crit is not None
         and level_msl is not None
         and level_msl < crit
-        and dh >= 0.05
+        and dh_per_h is not None
+        and dh_per_h >= 0.05
     ):
-        time_to_bank_h = round((crit - level_msl) / dh, 2)
+        time_to_bank_h = round((crit - level_msl) / dh_per_h, 2)
 
     water_stage_level = 1
     w_val = 0.0
@@ -800,12 +859,14 @@ def compute_alert_v5(
 
     # 2. ThaiWater situation_level (1-5 capacity scale; ONLY >=5 = overflow, 4 = fallback when unbanked/unverified)
     agency_overflow_level = 1
-    if situation_level is not None and situation_level >= 5:
+    if situation_level is not None and situation_level >= 5 and not stale:
         agency_overflow_level = 5
         flags.append("thaiwater_overflow_sit5")
         reason_codes.append("bank_overflow")
-        if crit is None or datum_unverified or stale or level_msl is None:
+        if crit is None or datum_unverified or level_msl is None:
             w_val = 1.0
+    elif situation_level is not None and situation_level >= 5 and stale:
+        flags.append("stale_agency_overflow_suppressed")
     elif situation_level == 4 and (crit is None or datum_unverified or level_msl is None) and not stale:
         water_stage_level = max(water_stage_level, 2)
         w_val = max(w_val, 0.35)
@@ -1205,10 +1266,22 @@ def normalize(
         forecast_72h = _to_float(wx_amp.get("forecast_72h_mm")) or 0.0
         glofas_ratio = _glofas_ratio_for_amphoe(amphoe, glofas_flood)
 
-        dam_sig, dam_spill, lead_time, dam_inflow = compute_dam_signal(banglang_dam, amphoe)
+        dam_sig, dam_spill, lead_time, dam_inflow = compute_dam_signal(banglang_dam, amphoe, now=now_ict)
         is_flash = (reg_dict.get("risk_zone") == "flash") or (amphoe in FLASH_FLOOD_AMPHOES)
         is_urban = amphoe in URBAN_BASIN_AMPHOES
         datum_unverified = bool(reg_dict.get("datum_unverified", False))
+
+        # Clean real station name & agency early so cadence / delta_hours is known for dH/dt
+        api_name = _th(st.get("tele_station_name")).strip()
+        reg_display = str(reg_dict.get("display_name") or "").strip()
+        clean_name = api_name or reg_display or oc
+        agency_short = _th((r.get("agency") or {}).get("agency_shortname")) or str(reg_dict.get("agency") or "")
+        update_interval_min = infer_update_interval_minutes(agency_short)
+        prev_obs_at = _parse_ict_datetime(r.get("waterlevel_datetime_previous") or r.get("previous_observed_at"))
+        if obs_at is not None and prev_obs_at is not None and obs_at > prev_obs_at:
+            delta_hours = _clamp((obs_at - prev_obs_at).total_seconds() / 3600.0, 1.0 / 6.0, 6.0)
+        else:
+            delta_hours = _clamp(update_interval_min / 60.0, 1.0 / 6.0, 6.0)
 
         assessment = compute_alert_v5(
             level_msl=lvl,
@@ -1219,6 +1292,7 @@ def normalize(
             situation_level=situation,
             stale=stale,
             datum_unverified=datum_unverified,
+            delta_hours=delta_hours,
             rain_1h_mm=r1_mm,
             rain_24h_mm=r24_mm,
             rain_72h_mm=rain_72h,
@@ -1238,11 +1312,6 @@ def normalize(
             lead_time_hours=lead_time,
         )
 
-        # Clean real station name (trim whitespace & prefer readable registry display name when API name is blank)
-        api_name = _th(st.get("tele_station_name")).strip()
-        reg_display = str(reg_dict.get("display_name") or "").strip()
-        clean_name = api_name or reg_display or oc
-        agency_short = _th((r.get("agency") or {}).get("agency_shortname")) or str(reg_dict.get("agency") or "")
         tele_station_id = _to_int(st.get("id"))
         station_type = str(r.get("station_type") or "tele_waterlevel").strip() or "tele_waterlevel"
 
@@ -1289,7 +1358,8 @@ def normalize(
             "storage_anomaly": storage_anomaly,
             "observed_at": obs_str,
             "age_minutes": age_min,
-            "update_interval_minutes": infer_update_interval_minutes(agency_short),
+            "update_interval_minutes": update_interval_min,
+            "delta_hours": round(delta_hours, 4),
             "agency": agency_short,
             "risk_zone": reg_dict.get("risk_zone", "unknown"),
             "is_flash_flood": is_flash,
@@ -1375,6 +1445,7 @@ def build_amphoe_summaries(
     glofas_flood: list[dict] | None = None,
     community_reports_by_amphoe: dict[str, int] | None = None,
     villages: list[dict] | None = None,
+    now: datetime | None = None,
 ) -> list[dict]:
     """Produce unified Early Warning assessments for ALL 8 Yala amphoes (including Kabang)."""
     summaries: list[dict] = []
@@ -1416,11 +1487,16 @@ def build_amphoe_summaries(
         if api_7d is None:
             api_7d = effective_r24
         glofas_ratio = _glofas_ratio_for_amphoe(amp_name, glofas_flood)
-        dam_sig, dam_spill, lead_time, dam_inflow = compute_dam_signal(banglang_dam, amp_name)
+        dam_sig, dam_spill, lead_time, dam_inflow = compute_dam_signal(banglang_dam, amp_name, now=now)
 
+        fresh_usable = [
+            s for s in amp_stations
+            if not s.get("stale", False) and s.get("level_msl") is not None
+        ]
         if amp_stations:
-            # Pick highest-risk station in amphoe as governing station
-            worst = max(amp_stations, key=lambda s: (s["assessment"]["level"], s["assessment"]["score"]))
+            # Prefer fresh usable stations as governing station so stale/null gauges never override live telemetry
+            candidate_pool = fresh_usable if fresh_usable else amp_stations
+            worst = max(candidate_pool, key=lambda s: (s["assessment"]["level"], s["assessment"]["score"]))
             assessment = worst["assessment"]
             gov_station = worst["oldcode"]
         else:
@@ -1464,6 +1540,7 @@ def build_amphoe_summaries(
             "banglang_lead_time_hours": meta.get("banglang_lead_time_hours"),
             "risk_villages_10yr": meta.get("risk_villages_10yr"),
             "water_station_count": len(amp_stations),
+            "fresh_water_station_count": len(fresh_usable),
             "governing_station": gov_station,
             "watch_areas": watch_areas,
             "rain": rain_info,
@@ -1489,13 +1566,13 @@ def validate(stations: list[dict], stats: dict) -> None:
             raise ValidationError(f"สถานี {s['name']} พิกัดไม่ถูกต้อง")
         if not (YALA_BBOX[0] <= lat <= YALA_BBOX[1] and YALA_BBOX[2] <= lon <= YALA_BBOX[3]):
             raise ValidationError(f"พิกัดสถานี {s['name']} นอกขอบเขตยะลา ({lat},{lon})")
-        if s["level_msl"] is None and s["stale"]:
+        if s["level_msl"] is None:
             s["unusable_sensor"] = True
         elif not s["stale"]:
             usable_count += 1
     if stats.get("stale", 0) == len(stations) or usable_count == 0:
         raise ValidationError(
-            f"ทุกสถานีเก่าเกิน {MAX_STALE_MINUTES} นาทีหรือไม่มีค่าที่ใช้งานได้ — ต้นทางอาจล่ม (fail-closed)"
+            f"ทุกสถานีเก่าเกิน {MAX_STALE_MINUTES} นาทีหรือไม่มีค่าระดับน้ำที่ใช้งานได้ — ต้นทางอาจล่ม (fail-closed)"
         )
 
 
@@ -1616,7 +1693,11 @@ def _atomic_write(path: Path, text: str) -> None:
     os.replace(tmp, path)
 
 
-def run_pipeline(sync_mobile_asset: bool = False, now: datetime | None = None) -> tuple[int, dict | None]:
+def run_pipeline(
+    sync_mobile_asset: bool = False,
+    now: datetime | None = None,
+    skip_ok_heartbeat: bool = False,
+) -> tuple[int, dict | None]:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     now_ict = _ict(now or datetime.now(ICT))
     degraded: list[str] = []
@@ -1658,13 +1739,18 @@ def run_pipeline(sync_mobile_asset: bool = False, now: datetime | None = None) -
         try:
             t2 = time.monotonic()
             banglang_dam = fetch_banglang_dam()
+            dam_stale = is_dam_stale(banglang_dam, now=now_ict)
+            banglang_dam["stale"] = dam_stale
             source_health["thaiwater_dam"] = {
-                "status": "ok",
+                "status": "degraded" if dam_stale else "ok",
                 "tier": "A",
+                "stale": dam_stale,
                 "storage_percent": banglang_dam.get("storage_percent"),
                 "spillway_active": banglang_dam.get("spillway_active"),
                 "latency_ms": round((time.monotonic() - t2) * 1000),
             }
+            if dam_stale:
+                degraded.append("thaiwater_dam")
         except Exception as e:
             degraded.append("thaiwater_dam")
             source_health["thaiwater_dam"] = {"status": "degraded", "tier": "A", "error": str(e)}
@@ -1743,6 +1829,7 @@ def run_pipeline(sync_mobile_asset: bool = False, now: datetime | None = None) -
             banglang_dam,
             glofas_flood=glofas_flood,
             villages=villages_reg,
+            now=now_ict,
         )
 
         body = build_snapshot(
@@ -1760,6 +1847,7 @@ def run_pipeline(sync_mobile_asset: bool = False, now: datetime | None = None) -
         generated_at = now_ict.isoformat(timespec="seconds")
         payload = {**body, "generated_at": generated_at, "content_hash": digest}
         payload_text = json.dumps(payload, ensure_ascii=False, indent=2)
+        raw_sha256 = hashlib.sha256(payload_text.encode("utf-8")).hexdigest()
 
         ts = now_ict.strftime("%Y%m%d-%H%M%S")
         snap_path = OUT_DIR / f"snapshot-{ts}-{digest[:8]}.json"
@@ -1774,7 +1862,9 @@ def run_pipeline(sync_mobile_asset: bool = False, now: datetime | None = None) -
             "amphoe_count": len(amphoe_summaries),
             "rain_gauge_count": len(rain_gauges),
             "content_hash": digest,
+            "snapshot_sha256": raw_sha256,
             "snapshot": snap_path.name,
+            "snapshot_path": f"history/{snap_path.name}",
             "degraded_sources": sorted(degraded),
             "source_health": source_health,
             "stats": stats,
@@ -1808,7 +1898,8 @@ def run_pipeline(sync_mobile_asset: bool = False, now: datetime | None = None) -
             f"degraded={len(degraded)} hash={digest[:12]}"
         )
         print(ok_summary)
-        _send_ops_signal(ok=True, summary=ok_summary)
+        if not skip_ok_heartbeat:
+            _send_ops_signal(ok=True, summary=ok_summary)
         return 0, payload
     except ValidationError as e:
         err_msg = f"PIPELINE_FAIL_CLOSED: {e}"
@@ -1829,8 +1920,34 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Also copy latest.json + manifest.json into mobile/app/assets/snapshots/ for offline-first bundle",
     )
+    parser.add_argument(
+        "--skip-ok-heartbeat",
+        action="store_true",
+        help="Defer OPS_HEARTBEAT_URL success ping until post-publish/post-push workflow step",
+    )
+    parser.add_argument(
+        "--ping-heartbeat",
+        action="store_true",
+        help="Send post-publish OPS_HEARTBEAT_URL ping using backend/output/manifest.json without re-running pipeline",
+    )
     args = parser.parse_args(argv if argv is not None else [])
-    rc, _ = run_pipeline(sync_mobile_asset=args.sync_mobile_asset)
+    if args.ping_heartbeat:
+        manifest_path = OUT_DIR / "manifest.json"
+        if not manifest_path.exists():
+            print("HEARTBEAT_ERROR: manifest.json missing", file=sys.stderr)
+            return 1
+        man = json.loads(manifest_path.read_text(encoding="utf-8"))
+        summary = (
+            f"PUBLISHED v{man.get('formula_version')} stations={man.get('count')} "
+            f"amphoes={man.get('amphoe_count')} hash={str(man.get('content_hash') or '')[:12]}"
+        )
+        _send_ops_signal(ok=True, summary=summary)
+        print(f"HEARTBEAT_OK {summary}")
+        return 0
+    rc, _ = run_pipeline(
+        sync_mobile_asset=args.sync_mobile_asset,
+        skip_ok_heartbeat=args.skip_ok_heartbeat,
+    )
     return rc
 
 

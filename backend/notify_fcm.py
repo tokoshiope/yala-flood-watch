@@ -264,8 +264,22 @@ def build_fcm_messages(
         action = str(ass.get("action_th") or "โปรดติดตามประกาศสถานการณ์น้ำอย่างใกล้ชิด")
         lead = ass.get("lead_time_hours")
         body = f"{action} (คาดว่ามวลน้ำจะเดินทางถึงภายใน {lead})" if lead else action
+        generated_at = str(snapshot.get("generated_at") or "")
+        content_hash = str(snapshot.get("content_hash") or "")
+        event_id = f"{topic}:{level}:{content_hash[:12]}" if content_hash else f"{topic}:{level}:{int(ts)}"
 
-        messages.append(_format_v1_payload(topic=topic, title=title, body=body, level=level, amphoe=amphoe_th))
+        messages.append(
+            _format_v1_payload(
+                topic=topic,
+                title=title,
+                body=body,
+                level=level,
+                amphoe=amphoe_th,
+                now_ts=ts,
+                event_id=event_id,
+                generated_at=generated_at,
+            )
+        )
 
     # Provincial summary topic (`yala_flood_all`) for users monitoring all 8 districts
     if highest_amp is not None:
@@ -280,6 +294,9 @@ def build_fcm_messages(
             action = str(ass.get("action_th") or "โปรดตรวจสอบแผนที่และเตรียมพร้อมอพยพตามประกาศ ปภ.ยะลา")
             lead = ass.get("lead_time_hours")
             body = f"{action} (คาดว่ามวลน้ำจะเดินทางถึงภายใน {lead})" if lead else action
+            generated_at = str(snapshot.get("generated_at") or "")
+            content_hash = str(snapshot.get("content_hash") or "")
+            event_id = f"{TOPIC_ALL_YALA}:{top_level}:{content_hash[:12]}" if content_hash else f"{TOPIC_ALL_YALA}:{top_level}:{int(ts)}"
             messages.append(
                 _format_v1_payload(
                     topic=TOPIC_ALL_YALA,
@@ -287,10 +304,16 @@ def build_fcm_messages(
                     body=body,
                     level=top_level,
                     amphoe=amphoe_th,
+                    now_ts=ts,
+                    event_id=event_id,
+                    generated_at=generated_at,
                 )
             )
 
     return messages
+
+
+FCM_TTL_SECONDS = 3600  # 1 hour: flood alerts expire so reconnecting devices never see stale alerts
 
 
 def _format_v1_payload(
@@ -300,7 +323,14 @@ def _format_v1_payload(
     body: str,
     level: int,
     amphoe: str,
+    now_ts: float | None = None,
+    ttl_seconds: int = FCM_TTL_SECONDS,
+    event_id: str = "",
+    generated_at: str = "",
 ) -> dict[str, Any]:
+    ts = now_ts if now_ts is not None else time.time()
+    ttl = max(60, int(ttl_seconds))
+    apns_expiration = str(int(ts + ttl))
     return {
         "message": {
             "topic": topic,
@@ -312,9 +342,15 @@ def _format_v1_payload(
                 "amphoe": amphoe,
                 "level": str(level),
                 "route": "/alerts",
+                "event_id": event_id,
+                "generated_at": generated_at,
+                "expires_at_epoch": apns_expiration,
             },
             "apns": {
-                "headers": {"apns-priority": "10" if level >= 3 else "5"},
+                "headers": {
+                    "apns-priority": "10" if level >= 3 else "5",
+                    "apns-expiration": apns_expiration,
+                },
                 "payload": {
                     "aps": {
                         "sound": "default",
@@ -323,6 +359,7 @@ def _format_v1_payload(
                 },
             },
             "android": {
+                "ttl": f"{ttl}s",
                 "priority": "high" if level >= 3 else "normal",
                 "notification": {
                     "channel_id": "yala_flood_alerts",
@@ -379,6 +416,16 @@ def _mint_oauth2_access_token(sa: dict[str, Any]) -> str:
     return str(resp.json()["access_token"])
 
 
+class PartialDispatchError(NotifyError):
+    """Raised when some FCM topics succeeded and one or more topics failed."""
+
+    def __init__(self, sent_messages: list[dict[str, Any]], failed: list[tuple[str, str]]) -> None:
+        self.sent_messages = sent_messages
+        self.failed = failed
+        summary = "; ".join(f"{t}: {e}" for t, e in failed)
+        super().__init__(f"Partial FCM dispatch failure (sent={len(sent_messages)}, failed={len(failed)}): {summary}")
+
+
 def dispatch_messages(
     messages: list[dict[str, Any]],
     *,
@@ -410,10 +457,20 @@ def dispatch_messages(
         "Content-Type": "application/json; charset=UTF-8",
     }
 
+    sent_messages: list[dict[str, Any]] = []
+    failed: list[tuple[str, str]] = []
     for msg in messages:
-        resp = requests.post(url, headers=headers, json=msg, timeout=15)
-        resp.raise_for_status()
-        sent_topics.append(msg["message"]["topic"])
+        topic = str(msg["message"]["topic"])
+        try:
+            resp = requests.post(url, headers=headers, json=msg, timeout=15)
+            resp.raise_for_status()
+            sent_topics.append(topic)
+            sent_messages.append(msg)
+        except Exception as exc:
+            failed.append((topic, str(exc)))
+
+    if failed:
+        raise PartialDispatchError(sent_messages, failed)
 
     return sent_topics
 
@@ -434,11 +491,20 @@ def main(argv: list[str] | None = None) -> int:
         remote_state = None if args.dry_run else load_state_from_supabase()
         state = remote_state if remote_state is not None else load_state(state_path)
         messages = build_fcm_messages(snapshot, state, now_ts=now_ts)
-        sent = dispatch_messages(
-            messages,
-            dry_run=args.dry_run,
-            service_account_json=os.environ.get("FIREBASE_SERVICE_ACCOUNT_JSON"),
-        )
+        try:
+            sent = dispatch_messages(
+                messages,
+                dry_run=args.dry_run,
+                service_account_json=os.environ.get("FIREBASE_SERVICE_ACCOUNT_JSON"),
+            )
+        except PartialDispatchError as partial_exc:
+            # Persist cooldown state for topics that DID succeed so they are never double-pushed on retry
+            if not args.dry_run and partial_exc.sent_messages:
+                next_state = reconcile_state(snapshot, state, partial_exc.sent_messages, now_ts)
+                save_state(state_path, next_state)
+                save_state_to_supabase(next_state)
+            print(f"FCM_NOTIFY_PARTIAL_ERROR: {partial_exc}", file=sys.stderr)
+            return 1
         if not args.dry_run:
             next_state = reconcile_state(snapshot, state, messages if sent else [], now_ts)
             save_state(state_path, next_state)

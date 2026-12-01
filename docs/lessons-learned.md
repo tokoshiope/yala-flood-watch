@@ -91,3 +91,40 @@
   5. `CachingTileProvider` lacked PNG/JPEG/WebP magic-byte validation, atomic writes, decode try/catch, and ran synchronous `listSync()` on every tile write; `share_status_sheet.dart` used `#06C755` (2.25:1 contrast with white text); `FamilyWatchStrip` deleted on unconfirmed long-press.
 - **Fix:** Added all 4-language keys + `formatLeadTime()` + `zoneBadgeText()`, updated LINE button to WCAG AA `#00883A`, added remove confirmation & comfortable touch targets in `FamilyWatchStrip`; switched `deleteAllUserData()` to `syncTopics(pushEnabled: false)` + `_stationHistory7d.clear()`; deferred push nav registration via `addPostFrameCallback` + cleanup in `dispose()`; added `activeUtterance` guard + `setActive(false, options: .notifyOthersOnDeactivation)` in `AppDelegate.swift`; added magic-byte check, atomic write, guarded decode, async throttled eviction, and `C617.1` in `PrivacyInfo.xcprivacy`; corrected `X.77` & tagged explicit `provenance_tier` in `backtest_yala_2567_2568.py`.
 - **Permanent Guardrail:** Added regression tests in `mobile/app/test/p0_p2_upgrade_test.dart` verifying zero raw l10n keys & zero Thai characters in `en`/`zh`/`ms` Share & Voice briefing strings (including `leadTime: '6–12 ชม.'`), `isValidTileImageBytes` rejecting captive-portal HTML, and full PDPA wipe of `savedPlaces`/`onboardingDone`/`subscribedTopicsPrefsKey`.
+
+## LL-014 — ความสดของข้อมูลและแหล่งที่ใช้สร้างคำเตือน
+
+- **Date / Domain** 2026-11-29 (Fixed 2026-12-01) · Primary telemetry, mobile fallback, shared alert freshness
+- **Symptom and root cause** เวลาสดทำให้สถานีที่ระดับน้ำว่างผ่านตัวตรวจได้ ข้อมูลล้นตลิ่งเก่ายังเข้าการประเมินและส่ง Push ได้ แอปประเมินคำเตือนอีกครั้งหลังโหลดแคช และเวลาอัปเดตรวมในข้อความแชร์อาจมาจากข้อมูลคนละชุด
+- **Fix applied (2026-12-01):** `validate()` ปฏิเสธสถานีที่ `level_msl is None` ไม่ให้นับเป็น `usable_count`; `compute_alert_v5` (Python) และ `AlertEngine.assessV5` (Dart) บล็อก `situation_level >= 5` เมื่อ `stale=True` (`stale_agency_overflow_suppressed`); `build_amphoe_summaries` เลือกสถานีที่สดและมีค่าก่อนสถานีเก่า; `Station.fromSnapshotJson` ส่งต่อ `stale` (`staleFromSnapshot` + `isStale()`); และ `AlertProvider.refresh` ประเมิน/ส่งแจ้งเตือนในเครื่องเฉพาะเมื่อ `_source == WaterSource.network`
+- **Permanent guardrail:** `backend/tests/test_life_safety_high5.py` (HIGH-1) และ `mobile/app/test/life_safety_high5_test.dart` (HIGH-1)
+
+## LL-015 — ความสมบูรณ์และลำดับเวลาระหว่าง publish กับ Push
+
+- **Date / Domain** 2026-11-29 (Fixed 2026-12-01) · CDN integrity, FCM delivery, operational monitoring
+- **Symptom and root cause** client เทียบแฮชในเอกสารสองไฟล์และเขียนแคชก่อนตรวจโมเดลกับอายุ ทั้งสองไฟล์เปลี่ยนคนละจังหวะ Payload เตือนไม่กำกับเวลาหมดอายุ การส่งสำเร็จบางส่วนอาจยังไม่ทันบันทึก และ heartbeat ต้นทางเกิดก่อนส่งถึงปลายทาง
+- **Fix applied (2026-12-01):** เพิ่ม `snapshot_sha256` (raw bytes) และ `snapshot_path` (`history/snapshot-...json`) ใน `manifest.json` + ตรวจใน `publish_supabase.py`; `SnapshotService` ใช้ pure-Dart FIPS 180-4 `sha256Hex` ดึงไฟล์จาก `manifest.json` pointer, ตรวจ SHA-256 bytes, `schema_version == 2`, แปลงโมเดล และกัน rollback ก่อนเขียนแคช; `notify_fcm.py` ใส่ `apns-expiration` + `android.ttl` (3600s) + `event_id`/`generated_at` และบันทึก cooldown state สำหรับหัวข้อที่ส่งสำเร็จก่อนคืน exit 1 เมื่อส่งสำเร็จบางส่วน; ย้าย `OPS_HEARTBEAT_URL` ไปรันหลัง publish/push สำเร็จใน `.github/workflows/data-pipeline.yml` (`--skip-ok-heartbeat` + `--ping-heartbeat`)
+- **Permanent guardrail:** `backend/tests/test_life_safety_high5.py` (HIGH-2, HIGH-4) และ `mobile/app/test/life_safety_high5_test.dart` (HIGH-2)
+
+## LL-016 — หน่วยและอายุของหลักฐานที่ใช้คาดเวลาล่วงหน้า
+
+- **Date / Domain** 2026-11-29 (Fixed 2026-12-01) · Formula v5, time-to-bank, dam signals
+- **Symptom and root cause** คำนวณเวลาถึงตลิ่งจากผลต่างระดับน้ำโดยไม่ยืนยันช่วงเวลาระหว่างคู่ตัวอย่าง ฟังก์ชันสัญญาณเขื่อนใช้ค่าที่ได้รับโดยไม่ตรวจอายุผลวัด
+- **Fix applied (2026-12-01):** เพิ่ม `delta_hours` (Python `compute_alert_v5` + Dart `AlertEngine.assessV5` & `Station.riskLevel`) คำนวณ `dh_per_h = dh / delta_hours` จากช่วงเวลาจริงหรือความถี่หน่วยงาน (และ fail-closed `time_to_bank_h = None` เมื่อไม่ทราบ cadence); เพิ่ม `is_dam_stale()` (hourly > 12h / daily > 48h) ใน `compute_dam_signal()` เพื่อไม่ให้ข้อมูลเขื่อนเก่ากระตุ้นเตือนภัย
+- **Permanent guardrail:** `backend/tests/test_life_safety_high5.py` (HIGH-3) และ `mobile/app/test/life_safety_high5_test.dart` (HIGH-3)
+
+## LL-017 — ความละเอียดและนัยของข้อความเตือนและศูนย์พักพิง
+
+- **Date / Domain** 2026-11-29 (HIGH-5 Fixed 2026-12-01) · Emergency guidance, accessibility, family watch
+- **Symptom and root cause** คำแนะนำเรื่องไฟฟ้าใน Push ขาดเงื่อนไขความปลอดภัย หน้าศูนย์ยังให้กดนำทางเมื่อสถานะเป็นข้อมูลอดีต หมุดจากใจกลางอำเภอแสดงโซนเหมือนข้อมูลเฉพาะจุด และแถบครอบครัวไม่แสดงคำแนะนำแยกจากสถานะโซน C เส้นทางเปิด Push รายอำเภอทิ้งอาร์กิวเมนต์อำเภอและข้อความ Push ใช้ภาษาไทยทุก locale
+- **Fix applied (2026-12-01 — HIGH-5):** ปรับข้อความไฟฟ้าระดับ 4 ทุกช่องทาง (`pipeline.py`, `risk_level.dart`, `alert_engine.dart`, `app_strings.dart` 4 ภาษา, `guide_screen.dart`) ให้ตรงแนวทาง กฟภ. (ตัดเบรกเกอร์ก่อนน้ำเข้าถึงตัวบ้านขณะมือและพื้นยังแห้ง ห้ามสัมผัสอุปกรณ์ไฟฟ้าขณะเปียกหรือยืนแช่น้ำ · กฟภ. 1129); ปรับ `shelters_screen.dart` ให้ปุ่ม "โทรยืนยัน" เป็นปุ่มหลัก และล็อกปุ่ม "ดูตำแหน่งอ้างอิง" ของศูนย์อ้างอิงประวัติ (`isHistoricalUnconfirmed`) ด้วยกล่องยืนยันเตือนให้โทรก่อนเดินทาง (ผ่าน 375×812 / 1.35× Light & Dark)
+- **Permanent guardrail:** `backend/tests/test_life_safety_high5.py` (HIGH-5) และ `mobile/app/test/life_safety_high5_test.dart` (HIGH-5)
+
+หลักฐานของ LL-014 ถึง LL-017 อยู่ใน [รายงานตรวจความพร้อม 2026-11-29](qa/audit-2026-11-29-product-readiness.md)
+
+## LL-018 — Unbounded `history/` Snapshot Growth & Legacy UGC View on Shared Supabase Project #2
+- **Date:** 2026-12-01 · **Domain:** Shared Supabase CDN & Security (`backend/publish_supabase.py`, `supabase/migrations/0002_drop_legacy_ugc_view.sql`)
+- **Mistake / Symptom:** `backend/publish_supabase.py` uploaded immutable `history/snapshot-*.json` (~337 KB) every 10 minutes (+48.5 MB/day) with zero retention pruning, threatening to exhaust the 1 GB Free Tier on Shared Supabase Project #2 (shared with `EV in 1`) within ~2 weeks. In addition, after removing UGC in `DEC-020`, the unused `public.public_community_reports` view and anon `submit_community_report` execute grant were left behind, triggering a Supabase Security Advisor `SECURITY DEFINER` view ERROR that blocked `EV in 1` Beta QA.
+- **Root Cause:** Snapshot publishing lacked automated lifecycle retention enforcement (`playbooks/engineering-standards.md §4`), and retiring UGC in the client (`DEC-020`) did not include a follow-up Gate 2 SQL migration to drop the obsolete DB view and revoke anon RPC access.
+- **Fix Applied:** Added `prune_snapshot_history()` to `backend/publish_supabase.py` (`HISTORY_RETENTION_COUNT = 72`, `--keep-history`, paginated list + batched `DELETE`, strict `SAFE_HISTORY_SNAPSHOT_RE` path validation, current-snapshot preservation, non-fatal `PRUNE_WARNING` on transient HTTP errors) and authored idempotent Gate 2 migration `supabase/migrations/0002_drop_legacy_ugc_view.sql` (`DROP VIEW IF EXISTS public.public_community_reports` + `REVOKE EXECUTE ON FUNCTION public.submit_community_report(...) FROM PUBLIC, anon, authenticated`).
+- **Permanent Guardrail / Regression Test:** Added 14 unit & safety regression tests in `backend/tests/test_publish_supabase.py` covering newest-N retention with out-of-order current-snapshot preservation, pagination & batch deletion, strict rejection of `..`/non-`history/`/non-snapshot names with zero deletes, `--dry-run` & invalid `--keep-history` fail-closed validation, non-fatal HTTP warning during `publish()`, and migration SQL invariants.

@@ -674,7 +674,7 @@ List<_GuideItem> _evacuationSections(String lang) {
         color: Color(AppConfig.colorWarning),
         title: 'Phase 2: Before Leaving Home (Level 4 — High Alert)',
         bullets: [
-          'Turn off the main electrical circuit breaker and shut off cooking gas valves BEFORE floodwater reaches outlets or appliances.',
+          'Switch off the main electrical circuit breaker and close cooking gas valves BEFORE floodwater enters your home while hands and floor are dry. NEVER touch switches or electrical equipment while wet or standing in water (if water has already entered, call PEA 1129).',
           'Call Yala DDPM (073-203559) or Yala Municipality (073-212345) to verify active shelters and safe open roads.',
           'If living in a sloped mountain district (Betong, Than To, Bannang Sata, Krong Pinang, Kabang), watch for muddy creek surges or rumbling hillsides and evacuate uphill immediately.',
         ],
@@ -717,7 +717,7 @@ List<_GuideItem> _evacuationSections(String lang) {
         color: Color(AppConfig.colorWarning),
         title: '第二阶段：撤离前安全处置（4 级高度警报）',
         bullets: [
-          '在积水接触插座前，务必先拉下总电源开关并关闭燃气总阀。',
+          '在洪水进屋前、双手与地面保持干燥时拉下总电源开关并关闭燃气总阀；切勿在手湿或涉水时接触电源开关或电器（如已进水请致电电力局 PEA 1129）。',
           '出发前致电也拉防灾办 (073-203559) 或也拉市政府 (073-212345) 确认避难中心开放及道路通行情况。',
           '山区县居民如发现溪水变浑、水位暴涨或山坡异响，应立即向高地撤离。',
         ],
@@ -760,7 +760,7 @@ List<_GuideItem> _evacuationSections(String lang) {
         color: Color(AppConfig.colorWarning),
         title: 'Fasa 2: Sebelum Meninggalkan Rumah (Tahap 4 — Amaran Tinggi)',
         bullets: [
-          'Matikan suis utama elektrik dan tutup injap gas SEBELUM air banjir mencecah soket atau perkakas.',
+          'Matikan suis utama elektrik dan tutup injap gas SEBELUM air masuk ke rumah ketika tangan dan lantai masih kering. JANGAN sentuh suis atau peralatan elektrik ketika basah atau berdiri di dalam air (jika air sudah masuk, hubungi PEA 1129).',
           'Hubungi DDPM Yala (073-203559) atau Perbandaran Yala (073-212345) untuk mengesahkan pusat pemindahan dan laluan selamat.',
           'Di daerah berbukit, awasi air sungai keruh deras atau bunyi tanah runtuh dan berpindah segera ke tempat tinggi.',
         ],
@@ -802,7 +802,7 @@ List<_GuideItem> _evacuationSections(String lang) {
       color: Color(AppConfig.colorWarning),
       title: 'ระยะที่ 2: การปฏิบัติก่อนออกจากที่พักอาศัย (ระดับ 4 — เตือนภัยสูง)',
       bullets: [
-        'สับคัตเอาต์ตัดกระแสไฟฟ้าและปิดวาล์วถังแก๊สหุงต้มทันที ก่อนที่ระดับน้ำจะท่วมถึงปลั๊กไฟหรือเครื่องใช้ไฟฟ้า',
+        'สับคัตเอาต์ตัดกระแสไฟฟ้าและปิดวาล์วถังแก๊สหุงต้มก่อนที่น้ำจะเข้าถึงตัวบ้านขณะมือและพื้นยังแห้ง ห้ามสัมผัสสวิตช์หรืออุปกรณ์ไฟฟ้าขณะตัวเปียกหรือยืนแช่น้ำ (หากน้ำท่วมถึงแล้วให้โทร. กฟภ. 1129)',
         'ตรวจสอบสถานะการเปิดรับของศูนย์พักพิงและเส้นทางที่สัญจรได้ทาง ปภ.ยะลา (073-203559) หรือเทศบาลนครยะลา (073-212345)',
         'พื้นที่ลาดเชิงเขา (เบตง ธารโต บันนังสตา กรงปินัง กาบัง) หากสังเกตเห็นน้ำป่าสีขุ่นแดงไหลเชี่ยวหรือมีเสียงดังผิดปกติจากภูเขา ให้รีบอพยพขึ้นที่สูงทันที',
       ],

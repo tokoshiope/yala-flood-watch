@@ -182,6 +182,46 @@ class _SheltersScreenState extends State<SheltersScreen> {
     }
   }
 
+  Future<void> _confirmAndOpenHistoricalMap(
+    Shelter shelter,
+    AppStrings strings,
+  ) async {
+    final phone = shelter.phone ?? AppConfig.emergencyYalaCenterDisplay;
+    final proceed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(strings.get('shelter_unconfirmed_dialog_title')),
+        content: SingleChildScrollView(
+          child: Text(strings.get('shelter_unconfirmed_dialog_body')),
+        ),
+        actionsOverflowButtonSpacing: 8,
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: Text(strings.get('close')),
+          ),
+          OutlinedButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: Text(strings.get('shelter_open_ref_map_confirm')),
+          ),
+          FilledButton.icon(
+            onPressed: () {
+              Navigator.of(ctx).pop(false);
+              _call(phone, strings);
+            },
+            icon: const Icon(Icons.phone, size: 17),
+            label: Text(
+              '${strings.get('shelter_call_verify_first')} (${AppStrings.formatPhoneDisplay(phone)})',
+            ),
+          ),
+        ],
+      ),
+    );
+    if (proceed == true && mounted) {
+      await _openGoogleMaps(shelter, strings);
+    }
+  }
+
   Future<void> _call(String phone, AppStrings strings) async {
     final sanitized = phone.replaceAll(RegExp(r'[^0-9+*#]'), '');
     if (sanitized.isEmpty) return;
@@ -295,7 +335,7 @@ class _SheltersScreenState extends State<SheltersScreen> {
             ),
           ),
           SizedBox(
-            height: 52,
+            height: 60,
             child: ListView(
               scrollDirection: Axis.horizontal,
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
@@ -420,28 +460,46 @@ class _SheltersScreenState extends State<SheltersScreen> {
                         Row(
                           children: [
                             Expanded(
-                              child: OutlinedButton.icon(
-                                onPressed: () => _openGoogleMaps(shelter, strings),
-                                icon: const Icon(Icons.directions, size: 18),
-                                label: Text(strings.get('nav_google_maps')),
-                              ),
-                            ),
-                            if (shelter.phone != null) ...[
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: FilledButton.icon(
-                                  onPressed: () => _call(shelter.phone!, strings),
-                                  icon: const Icon(Icons.phone, size: 17),
-                                  label: FittedBox(
-                                    fit: BoxFit.scaleDown,
-                                    child: Text(
-                                      strings.callShelterWithNumber(shelter.phone!),
-                                      maxLines: 1,
+                              child: FilledButton.icon(
+                                onPressed: () => _call(
+                                  shelter.phone ?? AppConfig.emergencyYalaCenterDisplay,
+                                  strings,
+                                ),
+                                icon: const Icon(Icons.phone, size: 17),
+                                label: FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  child: Text(
+                                    strings.callShelterWithNumber(
+                                      shelter.phone ?? AppConfig.emergencyYalaCenterDisplay,
                                     ),
+                                    maxLines: 1,
                                   ),
                                 ),
                               ),
-                            ],
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: OutlinedButton.icon(
+                                onPressed: () => shelter.isHistoricalUnconfirmed
+                                    ? _confirmAndOpenHistoricalMap(shelter, strings)
+                                    : _openGoogleMaps(shelter, strings),
+                                icon: Icon(
+                                  shelter.isHistoricalUnconfirmed
+                                      ? Icons.map_outlined
+                                      : Icons.directions,
+                                  size: 18,
+                                ),
+                                label: FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  child: Text(
+                                    shelter.isHistoricalUnconfirmed
+                                        ? strings.get('shelter_view_ref_map')
+                                        : strings.get('nav_google_maps'),
+                                    maxLines: 1,
+                                  ),
+                                ),
+                              ),
+                            ),
                           ],
                         ),
                       ],

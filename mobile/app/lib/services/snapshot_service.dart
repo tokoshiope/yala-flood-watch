@@ -10,6 +10,7 @@ import 'package:yala_flood_app/config/app_config.dart';
 import 'package:yala_flood_app/models/flood_snapshot.dart';
 import 'package:yala_flood_app/services/disk_cache_stub.dart'
     if (dart.library.io) 'package:yala_flood_app/services/disk_cache_io.dart' as disk;
+import 'package:yala_flood_app/services/sha256_util.dart';
 
 /// Phase 2+ Cloud Bridge (CDN-First + Disk Cache + Isolate Parsing):
 /// - โหลด Snapshot รวม 5 ฐานข้อมูล (รวมสถานี 14 แห่ง + ศูนย์พักพิง OTA) จาก Supabase CDN พร้อมตรวจ manifest.json SHA-256 แบบ Fail-Closed
@@ -93,7 +94,12 @@ class SnapshotService {
     return base.isEmpty ? '' : '$base/manifest.json';
   }
 
+  static final RegExp _safeSnapshotPathRe = RegExp(
+    r'^history/snapshot-\d{8}-\d{6}-[a-f0-9]{8,64}\.json$',
+  );
+
   /// ตรวจความสมบูรณ์ของ Snapshot แบบ Fail-Closed:
+  /// - schema_version ต้องตรงรุ่นที่รองรับ (2) หากมีระบุไว้
   /// - ต้องเป็น จ.ยะลา (province_code = 95) ครบทั้ง 8 อำเภอ
   /// - หากมีรายการสถานี พิกัดต้องเป็นตัวเลขและอยู่ในขอบเขต จ.ยะลา (lat 5.5–7.2, lon 100.5–101.9)
   /// - content_hash ต้องตรงกับ manifest.json
@@ -101,6 +107,10 @@ class SnapshotService {
     Map<String, dynamic> latest, {
     String? expectedManifestHash,
   }) {
+    final schemaVersion = latest['schema_version'];
+    if (schemaVersion != null && schemaVersion is num && schemaVersion.toInt() != 2) {
+      return false;
+    }
     final prov = latest['province'];
     if (prov is! Map || prov['code']?.toString() != AppConfig.provinceCode) {
       return false;
@@ -167,11 +177,15 @@ class SnapshotService {
     return null;
   }
 
-  /// ดึงเฉพาะ Snapshot ล่าสุดจาก Supabase CDN แบบ Fail-Closed (คืน null หากไม่ตั้งค่าหรือล้มเหลว/แฮชไม่ตรง)
+  /// ดึงเฉพาะ Snapshot ล่าสุดจาก Supabase CDN แบบ Fail-Closed:
+  /// 1) ดึง manifest.json ก่อนเพื่ออ่าน pointer ไฟล์ immutable (`snapshot_path`) + `snapshot_sha256`
+  /// 2) ดึงไฟล์ snapshot ตาม pointer (fallback ไป `latest.json` เฉพาะเมื่อไม่มี pointer หรือ 404)
+  /// 3) ตรวจ SHA-256 ของเนื้อหาดิบ (`bodyBytes`) + `content_hash` + `province_code=95` + แปลงโมเดล + กันย้อนเวลาแคช ก่อนเขียนแคช
   Future<FloodSnapshot?> fetchRemoteSnapshot() async {
+    final base = _normalizedBaseUrl;
     final latestUrl = _latestUrl;
     final manifestUrl = _manifestUrl;
-    if (latestUrl.isEmpty || manifestUrl.isEmpty) return null;
+    if (base.isEmpty || latestUrl.isEmpty || manifestUrl.isEmpty) return null;
     final manifestUri = Uri.tryParse(manifestUrl);
     final latestUri = Uri.tryParse(latestUrl);
     if (manifestUri == null ||
@@ -182,36 +196,98 @@ class SnapshotService {
     }
     try {
       const headers = {'accept': 'application/json'};
-      final responses = await Future.wait<http.Response>([
-        _client
-            .get(manifestUri, headers: headers)
-            .timeout(AppConfig.networkTimeout),
-        _client
-            .get(latestUri, headers: headers)
-            .timeout(AppConfig.networkTimeout),
-      ]);
-      final manResp = responses[0];
-      final snapResp = responses[1];
-      if (manResp.statusCode == 200 && snapResp.statusCode == 200) {
-        final manText = utf8.decode(manResp.bodyBytes);
-        final snapText = utf8.decode(snapResp.bodyBytes);
-        final manDecoded = jsonDecode(manText);
-        final snapDecoded = jsonDecode(snapText);
-        if (manDecoded is Map<String, dynamic> &&
-            snapDecoded is Map<String, dynamic>) {
-          final expectedHash = manDecoded['content_hash']?.toString() ?? '';
-          if (isValidYalaSnapshot(
-            snapDecoded,
-            expectedManifestHash: expectedHash,
-          )) {
-            await _writeCachedRaw(snapText);
-            return FloodSnapshot.fromJson(
-              snapDecoded,
-              sourceLabel: 'Supabase CDN (5 Sources)',
-            );
+      final manResp = await _client
+          .get(manifestUri, headers: headers)
+          .timeout(AppConfig.networkTimeout);
+      if (manResp.statusCode != 200) return null;
+
+      final manText = utf8.decode(manResp.bodyBytes);
+      final manDecoded = jsonDecode(manText);
+      if (manDecoded is! Map<String, dynamic>) return null;
+
+      final manSchema = manDecoded['schema_version'];
+      if (manSchema != null && manSchema is num && manSchema.toInt() != 2) {
+        return null;
+      }
+      final expectedHash = manDecoded['content_hash']?.toString() ?? '';
+      final expectedRawSha256 = manDecoded['snapshot_sha256']?.toString().trim() ?? '';
+
+      // Resolve immutable snapshot pointer from manifest.json when valid
+      String? pointerPath = manDecoded['snapshot_path']?.toString().trim();
+      if ((pointerPath == null || pointerPath.isEmpty) &&
+          manDecoded['snapshot'] is String) {
+        final snapName = (manDecoded['snapshot'] as String).trim();
+        if (snapName.isNotEmpty) {
+          pointerPath = 'history/$snapName';
+        }
+      }
+
+      http.Response? snapResp;
+      if (pointerPath != null && _safeSnapshotPathRe.hasMatch(pointerPath)) {
+        final pointerUri = Uri.tryParse('$base/$pointerPath');
+        if (pointerUri != null && pointerUri.scheme == 'https') {
+          final resp = await _client
+              .get(pointerUri, headers: headers)
+              .timeout(AppConfig.networkTimeout);
+          if (resp.statusCode == 200) {
+            snapResp = resp;
           }
         }
       }
+      snapResp ??= await _client
+          .get(latestUri, headers: headers)
+          .timeout(AppConfig.networkTimeout);
+      if (snapResp.statusCode != 200) return null;
+
+      // Verify actual SHA-256 digest of downloaded bytes before decoding or caching
+      if (expectedRawSha256.isNotEmpty) {
+        final actualRawSha256 = sha256Hex(snapResp.bodyBytes);
+        if (actualRawSha256 != expectedRawSha256.toLowerCase()) {
+          return null;
+        }
+      }
+
+      final snapText = utf8.decode(snapResp.bodyBytes);
+      final snapDecoded = jsonDecode(snapText);
+      if (snapDecoded is! Map<String, dynamic>) return null;
+
+      if (!isValidYalaSnapshot(
+        snapDecoded,
+        expectedManifestHash: expectedHash,
+      )) {
+        return null;
+      }
+
+      // Deserialize into typed model & validate completeness BEFORE writing to cache
+      final parsed = FloodSnapshot.fromJson(
+        snapDecoded,
+        sourceLabel: 'Supabase CDN (5 Sources)',
+      );
+      if (parsed.amphoes.length != 8 || parsed.generatedAt == null) return null;
+
+      // Anti-rollback guard: never overwrite a strictly newer valid cached snapshot with an older one
+      final cachedRaw = await _readCachedRaw();
+      if (cachedRaw != null && cachedRaw.isNotEmpty) {
+        try {
+          final cachedDecoded = jsonDecode(cachedRaw);
+          if (cachedDecoded is Map<String, dynamic> &&
+              isValidYalaSnapshot(cachedDecoded)) {
+            final cachedParsed = FloodSnapshot.fromJson(
+              cachedDecoded,
+              sourceLabel: 'Cached 5-Source Snapshot',
+            );
+            if (cachedParsed.generatedAt != null &&
+                parsed.generatedAt!.isBefore(cachedParsed.generatedAt!)) {
+              return null;
+            }
+          }
+        } catch (_) {
+          // Ignore corrupted old cache
+        }
+      }
+
+      await _writeCachedRaw(snapText);
+      return parsed;
     } catch (_) {
       // Fail-closed: do not overwrite valid cached/bundled snapshot with corrupt CDN payload
     }

@@ -121,6 +121,7 @@ class AlertEngine {
     int? situationLevel,
     bool stale = false,
     bool datumUnverified = false,
+    double? deltaHours = 1.0,
     double rain1hMm = 0.0,
     double rain24hMm = 0.0,
     double rain72hMm = 0.0,
@@ -173,14 +174,24 @@ class AlertEngine {
     final midM = (crit != null && watch != null) ? (watch + crit) / 2.0 : null;
     final highM = (crit != null && midM != null) ? (midM + crit) / 2.0 : null;
 
+    double? dhPerH;
+    if (deltaHours != null &&
+        deltaHours > 0 &&
+        !stale &&
+        levelMsl != null &&
+        previousMsl != null) {
+      dhPerH = ((dH / deltaHours) * 10000).round() / 10000.0;
+    }
+
     double? timeToBankH;
     if (!datumUnverified &&
         !stale &&
         crit != null &&
         levelMsl != null &&
         levelMsl < crit &&
-        dH >= 0.05) {
-      timeToBankH = _round2((crit - levelMsl) / dH);
+        dhPerH != null &&
+        dhPerH >= 0.05) {
+      timeToBankH = _round2((crit - levelMsl) / dhPerH);
     }
 
     var waterStageLevel = AlertLevel.normal;
@@ -272,13 +283,15 @@ class AlertEngine {
 
     // 2. ThaiWater situation_level (1-5 capacity scale; ONLY >=5 = overflow, 4 = fallback when unbanked/unverified)
     var agencyOverflowLevel = AlertLevel.normal;
-    if (situationLevel != null && situationLevel >= 5) {
+    if (situationLevel != null && situationLevel >= 5 && !stale) {
       agencyOverflowLevel = AlertLevel.danger;
       flags.add('thaiwater_overflow_sit5');
       reasonCodes.add('bank_overflow');
-      if (crit == null || datumUnverified || stale || levelMsl == null) {
+      if (crit == null || datumUnverified || levelMsl == null) {
         wVal = 1.0;
       }
+    } else if (situationLevel != null && situationLevel >= 5 && stale) {
+      flags.add('stale_agency_overflow_suppressed');
     } else if (situationLevel == 4 &&
         (crit == null || datumUnverified || levelMsl == null) &&
         !stale) {
@@ -547,6 +560,7 @@ class AlertEngine {
     final result = <AlertItem>[];
     for (final station in stations) {
       if (!_matchesLocationFilter(station, settings)) continue;
+      if (station.isStale(now: timestamp)) continue;
 
       final assessment = assessV5(
         levelMsl: station.displayLevel,
@@ -555,7 +569,9 @@ class AlertEngine {
         watchM: AppConfig.stationWatchMsl[station.code],
         criticalM: AppConfig.stationCriticalMsl[station.code],
         situationLevel: station.situationLevel,
+        stale: station.isStale(now: timestamp),
         datumUnverified: station.isDatumUnverified,
+        deltaHours: station.effectiveDeltaHours,
         isFlashFlood: AppConfig.flashFloodAmphoes.contains(station.amphoeTh ?? ''),
         isUrbanBasin: AppConfig.urbanBasinAmphoes.contains(station.amphoeTh ?? ''),
         leadTimeHours: AppConfig.bangLangDownstreamLeadTime[station.amphoeTh ?? ''],
@@ -677,7 +693,7 @@ class AlertEngine {
       case RiskLevel.danger:
         return 'เกิดอุทกภัยในพื้นที่แล้ว โปรดอพยพทันทีไปยังศูนย์พักพิงชั่วคราวที่ปลอดภัย หากต้องการความช่วยเหลือเร่งด่วน โทร. 1784, 073-203559 หรือ 1669$leadSuffix';
       case RiskLevel.high:
-        return 'ระดับน้ำเข้าใกล้ระดับวิกฤต เตรียมพร้อมอพยพทันที ตัดกระแสไฟฟ้าชั้นล่างหากน้ำเริ่มเข้าพื้นที่ และติดตามประกาศ ปภ.ยะลา (073-203559)$leadSuffix';
+        return 'ระดับน้ำเข้าใกล้ระดับวิกฤต เตรียมพร้อมอพยพทันที สับเบรกเกอร์ตัดไฟก่อนน้ำเข้าถึงตัวบ้านขณะมือและพื้นยังแห้ง ห้ามสัมผัสอุปกรณ์ไฟฟ้าขณะเปียกหรือยืนแช่น้ำ (กฟภ. 1129) และติดตามประกาศ ปภ.ยะลา (073-203559)$leadSuffix';
       case RiskLevel.warning:
         return 'มีแนวโน้มเกิดอุทกภัยภายใน 24 ชั่วโมง ขนย้ายทรัพย์สินขึ้นที่สูง ตรวจสอบเส้นทางปลอดภัย และเตรียมแผนอพยพกลุ่มเปราะบาง$leadSuffix';
       case RiskLevel.watch:

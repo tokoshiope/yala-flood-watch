@@ -969,14 +969,17 @@ class AlertProvider extends ChangeNotifier {
         }
       }
 
-      final newAlerts = _engine.evaluate(
-        stations: _stations,
-        settings: _settings,
-        previous: _alerts,
-      );
-      if (newAlerts.isNotEmpty) {
-        _alerts = _mergeAlerts(_alerts, newAlerts);
-        await _dispatchLocalNotifications(newAlerts);
+      // ประเมินและส่งแจ้งเตือนในเครื่องเฉพาะเมื่อได้รับข้อมูลสดจากเครือข่าย (ห้ามยิงแจ้งเตือนซ้ำจากแคช/ออฟไลน์)
+      if (_source == WaterSource.network) {
+        final newAlerts = _engine.evaluate(
+          stations: _stations,
+          settings: _settings,
+          previous: _alerts,
+        );
+        if (newAlerts.isNotEmpty) {
+          _alerts = _mergeAlerts(_alerts, newAlerts);
+          await _dispatchLocalNotifications(newAlerts);
+        }
       }
       _initialized = true;
       await _store?.saveAlerts(_alerts);
@@ -1018,15 +1021,17 @@ class AlertProvider extends ChangeNotifier {
     notifyListeners();
     _store?.saveSettings(next);
     _syncNotificationTopics();
-    final newAlerts = _engine.evaluate(
-      stations: _stations,
-      settings: _settings,
-      previous: _alerts,
-    );
-    if (newAlerts.isNotEmpty) {
-      _alerts = _mergeAlerts(_alerts, newAlerts);
-      _store?.saveAlerts(_alerts);
-      notifyListeners();
+    if (_source == WaterSource.network) {
+      final newAlerts = _engine.evaluate(
+        stations: _stations,
+        settings: _settings,
+        previous: _alerts,
+      );
+      if (newAlerts.isNotEmpty) {
+        _alerts = _mergeAlerts(_alerts, newAlerts);
+        _store?.saveAlerts(_alerts);
+        notifyListeners();
+      }
     }
   }
 

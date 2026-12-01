@@ -15,6 +15,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -57,6 +58,14 @@ def verify_snapshot_bundle(snapshot_dir: Path) -> tuple[dict, Path, Path, Path]:
     snap_path = snapshot_dir / snap_name if snap_name else latest_path
     if not snap_path.exists():
         snap_path = latest_path
+
+    expected_raw_sha256 = manifest.get("snapshot_sha256")
+    if expected_raw_sha256:
+        actual_raw_sha256 = hashlib.sha256(snap_path.read_bytes()).hexdigest()
+        if actual_raw_sha256 != expected_raw_sha256:
+            raise P.ValidationError(
+                f"Raw snapshot SHA-256 mismatch (fail-closed): manifest={expected_raw_sha256!r} actual={actual_raw_sha256!r}"
+            )
 
     if latest.get("province", {}).get("code") != "95":
         raise P.ValidationError("Snapshot province_code != 95 (Yala-only guardrail)")

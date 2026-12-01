@@ -358,6 +358,54 @@ class AppStrings {
       'zh': 'Google 地图导航',
       'ms': 'Arah Google Maps',
     },
+    'shelter_view_ref_map': {
+      'th': 'ดูตำแหน่งอ้างอิง',
+      'en': 'Reference Location',
+      'zh': '查看参考位置',
+      'ms': 'Lokasi Rujukan',
+    },
+    'shelter_unconfirmed_dialog_title': {
+      'th': 'สถานที่อ้างอิงเดิม — รอยืนยันเปิดรับ',
+      'en': 'Historical Site — Opening Unconfirmed',
+      'zh': '历史参考点 — 尚未确认开放',
+      'ms': 'Lokasi Sejarah — Pembukaan Belum Disahkan',
+    },
+    'shelter_unconfirmed_dialog_body': {
+      'th': 'จุดนี้อ้างอิงจากแผนเผชิญเหตุ พ.ศ. 2567–2568 ยังไม่ได้ยืนยันว่าเปิดรับผู้อพยพในเหตุการณ์ปัจจุบัน และพิกัดทางเข้าเป็นค่าโดยประมาณ โปรดโทรยืนยันก่อนออกเดินทางเสมอ',
+      'en': 'This location is referenced from 2024–2025 flood records and is not confirmed open for the current event. Entrance coordinates are approximate. Please call to confirm before traveling.',
+      'zh': '该地点参考 2024–2025 年防汛记录，尚未确认在本次事件中开放，且入口坐标为近似位置。出行前请务必先致电确认。',
+      'ms': 'Lokasi ini berdasarkan rekod banjir 2024–2025 dan belum disahkan dibuka untuk kejadian semasa. Koordinat pintu masuk adalah anggaran. Sila hubungi untuk pengesahan sebelum bertolak.',
+    },
+    'shelter_call_verify_first': {
+      'th': 'โทรยืนยันก่อนเดินทาง',
+      'en': 'Call to Confirm First',
+      'zh': '先致电确认',
+      'ms': 'Hubungi untuk Sahkan',
+    },
+    'shelter_open_ref_map_confirm': {
+      'th': 'เปิดแผนที่อ้างอิง',
+      'en': 'Open Reference Map',
+      'zh': '打开参考地图',
+      'ms': 'Buka Peta Rujukan',
+    },
+    'stale_station_badge': {
+      'th': 'ข้อมูลเก่า (>1 ชม.)',
+      'en': 'Stale data (>1h)',
+      'zh': '数据过期 (>1小时)',
+      'ms': 'Data lama (>1 jam)',
+    },
+    'stale_station_guidance': {
+      'th': 'ไม่สามารถประเมินสถานะล่าสุดได้เนื่องจากข้อมูลสถานีไม่อัปเดต โปรดติดตามประกาศ ปภ.ยะลา (073-203559)',
+      'en': 'Unable to assess current status because station telemetry is stale or unavailable. Please follow Yala DDPM (073-203559).',
+      'zh': '由于监测站数据过期或暂缺，无法评估最新状态，请关注也拉防灾办 (073-203559) 通告。',
+      'ms': 'Tidak dapat menilai status terkini kerana data stesen lama atau tiada. Sila ikuti arahan DDPM Yala (073-203559).',
+    },
+    'offline_cached_banner': {
+      'th': 'ไม่มีสัญญาณเน็ต — แสดงข้อมูลล่าสุดที่บันทึกไว้',
+      'en': 'Offline — showing last saved snapshot',
+      'zh': '离线状态 — 显示上次保存的数据',
+      'ms': 'Luar talian — memaparkan data terakhir disimpan',
+    },
     'call_shelter': {
       'th': 'โทรสอบถาม',
       'en': 'Call',
@@ -1230,10 +1278,10 @@ class AppStrings {
         'ms': 'Paras air menghampiri tahap kritikal atau kawasan berdekatan sedang dinaiki air; risiko tinggi banjir.',
       },
       'action': {
-        'th': 'เตรียมพร้อมอพยพทันที ตัดกระแสไฟฟ้าชั้นล่างหากน้ำเริ่มเข้าพื้นที่ และติดตามประกาศ ปภ.ยะลา (073-203559)',
-        'en': 'Prepare to evacuate immediately, shut off ground-floor power if water enters, and follow Yala DDPM (073-203559).',
-        'zh': '随时准备立即撤离，如进水先切断底层电源，并关注也拉防灾办 (073-203559) 通告。',
-        'ms': 'Bersedia berpindah segera, matikan bekalan elektrik tingkat bawah jika air masuk dan ikuti arahan DDPM Yala (073-203559).',
+        'th': 'เตรียมพร้อมอพยพทันที สับเบรกเกอร์ตัดไฟก่อนน้ำเข้าถึงตัวบ้านขณะมือและพื้นยังแห้ง ห้ามสัมผัสอุปกรณ์ไฟฟ้าขณะเปียกหรือยืนแช่น้ำ (กฟภ. 1129) และติดตามประกาศ ปภ.ยะลา (073-203559)',
+        'en': 'Prepare to evacuate immediately. Switch off the main breaker BEFORE floodwater enters while hands and floor are dry; never touch electrical equipment while wet or standing in water (PEA 1129). Follow Yala DDPM (073-203559).',
+        'zh': '随时准备立即撤离。在洪水进屋前、双手与地面干燥时切断总闸；切勿在潮湿或涉水时接触电器（电力局 PEA 1129），并关注也拉防灾办 (073-203559) 通告。',
+        'ms': 'Bersedia berpindah segera. Matikan suis utama SEBELUM air masuk ketika tangan dan lantai masih kering; jangan sentuh peralatan elektrik ketika basah atau berdiri di dalam air (PEA 1129). Ikuti arahan DDPM Yala (073-203559).',
       },
     },
     5: {
@@ -1577,6 +1625,9 @@ class AppStrings {
   }
 
   String stationGuidance(RiskLevel level, String amphoeTh) {
+    if (level == RiskLevel.unknown) {
+      return get('stale_station_guidance');
+    }
     final int lv = switch (level) {
       RiskLevel.danger => 5,
       RiskLevel.high => 4,

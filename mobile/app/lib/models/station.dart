@@ -74,6 +74,8 @@ class Station {
     this.datetime,
     this.stationType = 'tele_waterlevel',
     this.updateIntervalMinutes,
+    this.staleFromSnapshot,
+    this.deltaHours,
   });
 
   final int id;
@@ -134,6 +136,32 @@ class Station {
 
   /// ความถี่อัปเดตเซ็นเซอร์ของหน่วยงาน (นาที): สสน./พพภ ทุก 10 นาที, กฟผ./ชป. ทุก 60 นาที
   final int? updateIntervalMinutes;
+
+  /// สถานะความเก่าของข้อมูลจาก CDN Snapshot (`stale: true/false` จาก backend/pipeline.py)
+  final bool? staleFromSnapshot;
+
+  /// ช่วงเวลาระหว่างค่าระดับน้ำปัจจุบันกับค่าก่อนหน้า (ชั่วโมง) ใช้คำนวณอัตรา dH/dt
+  final double? deltaHours;
+
+  double get effectiveDeltaHours {
+    if (deltaHours != null && deltaHours! > 0) return deltaHours!;
+    return (effectiveUpdateIntervalMinutes / 60.0).clamp(1.0 / 6.0, 6.0);
+  }
+
+  /// ตรวจว่าข้อมูลสถานีนี้เก่าเกินเกณฑ์หรือไม่ (60 นาที ตาม backend/pipeline.py MAX_STALE_MINUTES)
+  /// หาก snapshot ระบุ stale=true จะคืน true ทันที; หาก stale=false หรือ null ยังต้องตรวจเวลาสังเกตการณ์เทียบ now เสมอ
+  bool isStale({DateTime? now, Duration maxAge = const Duration(minutes: 60)}) {
+    if (staleFromSnapshot == true) return true;
+    final raw = datetime?.trim();
+    if (raw == null || raw.isEmpty) return false;
+    final iso = raw.contains('T') ? raw : raw.replaceFirst(' ', 'T');
+    final withTz = RegExp(r'(Z|[+-]\d{2}:?\d{2})$').hasMatch(iso) ? iso : '$iso+07:00';
+    final parsed = DateTime.tryParse(withTz);
+    if (parsed == null) return true;
+    final ref = (now ?? DateTime.now()).toUtc();
+    final diff = ref.difference(parsed.toUtc());
+    return diff > maxAge || diff < const Duration(minutes: -15);
+  }
 
   int get effectiveUpdateIntervalMinutes {
     if (updateIntervalMinutes != null && updateIntervalMinutes! > 0) {
@@ -225,6 +253,8 @@ class Station {
       updateIntervalMinutes:
           _asInt(json['update_interval_minutes']) ??
           inferUpdateIntervalMinutes(agencyShort),
+      staleFromSnapshot: json['stale'] is bool ? json['stale'] as bool : null,
+      deltaHours: _asDouble(json['delta_hours']),
     );
   }
 
@@ -271,7 +301,12 @@ class Station {
   /// 1 ปกติ (< watch) · 2 เฝ้าระวัง (watch..mid) · 3 เตือนภัย (mid..high หรือขึ้นเร็ว/คาดล้น <=24 ชม.)
   /// 4 เตือนภัยสูง (high..bank เกือบถึงตลิ่ง หรือคาดล้น <=6 ชม.) · 5 อันตราย (>= bank / sit==5)
   RiskLevel get riskLevel {
-    // ThaiWater situation_level == 5 ยืนยันล้นตลิ่ง (>100%) เสมอ
+    // ข้อมูลสถานีที่ถูกระบุว่าเก่า (stale) จาก Snapshot ห้ามรายงานเป็นอันตรายสด
+    if (staleFromSnapshot == true) {
+      return RiskLevel.unknown;
+    }
+
+    // ThaiWater situation_level == 5 ยืนยันล้นตลิ่ง (>100%) เสมอ (เมื่อข้อมูลไม่ stale)
     if (situationLevel != null && situationLevel! >= 5) {
       return RiskLevel.danger;
     }
@@ -279,6 +314,7 @@ class Station {
     final dH = (waterLevelMsl != null && waterLevelMslPrev != null)
         ? ((waterLevelMsl! - waterLevelMslPrev!) * 10000).round() / 10000.0
         : 0.0;
+    final dhPerH = ((dH / effectiveDeltaHours) * 10000).round() / 10000.0;
 
     // กรณีสถานีฐานตลิ่งยังไม่ยืนยัน (FOP045): ประเมินจาก dH/dt และ situation_level แทน bank-level
     if (isDatumUnverified) {
@@ -299,8 +335,8 @@ class Station {
     final wl = displayLevel;
 
     if (crit != null && watch != null && mid != null && high != null && wl != null) {
-      final double? timeToBankH = (wl < crit && dH >= 0.05)
-          ? (((crit - wl) / dH) * 100.0).round() / 100.0
+      final double? timeToBankH = (wl < crit && dhPerH >= 0.05)
+          ? (((crit - wl) / dhPerH) * 100.0).round() / 100.0
           : null;
       if (wl >= crit) return RiskLevel.danger;
       if (wl >= high) return RiskLevel.high;
@@ -411,6 +447,8 @@ class Station {
         'datetime': datetime,
         'stationType': stationType,
         'updateIntervalMinutes': updateIntervalMinutes,
+        if (staleFromSnapshot != null) 'staleFromSnapshot': staleFromSnapshot,
+        if (deltaHours != null) 'deltaHours': deltaHours,
       };
 
   factory Station.fromJson(Map<String, dynamic> json) => Station(
@@ -442,6 +480,10 @@ class Station {
             ? 'tele_waterlevel'
             : _asStr(json['stationType']),
         updateIntervalMinutes: _asInt(json['updateIntervalMinutes']),
+        staleFromSnapshot: json['staleFromSnapshot'] is bool
+            ? json['staleFromSnapshot'] as bool
+            : null,
+        deltaHours: _asDouble(json['deltaHours']),
       );
 
   Station copyWith({
@@ -449,6 +491,8 @@ class Station {
     double? waterLevelMslPrev,
     int? situationLevel,
     String? datetime,
+    bool? staleFromSnapshot,
+    double? deltaHours,
   }) =>
       Station(
         id: id,
@@ -477,6 +521,8 @@ class Station {
         datetime: datetime ?? this.datetime,
         stationType: stationType,
         updateIntervalMinutes: updateIntervalMinutes,
+        staleFromSnapshot: staleFromSnapshot ?? this.staleFromSnapshot,
+        deltaHours: deltaHours ?? this.deltaHours,
       );
 
   @override

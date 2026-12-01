@@ -18,6 +18,7 @@ Map<String, dynamic> _validSnapshotMap({
   return {
     'schema_version': 2,
     'formula_version': 2,
+    'generated_at': '2026-12-01T14:00:00+07:00',
     'province': {'code': '95', 'name': 'ยะลา', 'name_en': 'Yala'},
     'content_hash': hash,
     'amphoes': [

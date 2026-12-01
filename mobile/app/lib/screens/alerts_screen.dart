@@ -92,6 +92,45 @@ class _AlertsScreenState extends State<AlertsScreen> {
       body: ListView(
         padding: const EdgeInsets.fromLTRB(12, 8, 12, 28),
         children: [
+          if (provider.isOffline)
+            Container(
+              width: double.infinity,
+              margin: const EdgeInsets.only(bottom: 10),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(
+                color: isDark ? const Color(0xFF422006) : const Color(0xFFFFF7ED),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: isDark ? const Color(0xFFFBBF24) : const Color(0xFFF59E0B),
+                ),
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.wifi_off,
+                    size: 18,
+                    color: isDark
+                        ? const Color(0xFFFDE68A)
+                        : const Color(0xFFB45309),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      provider.lastUpdated != null
+                          ? '${strings.get('offline_cached_banner')} (${strings.formatTime(provider.lastUpdated!)})'
+                          : strings.get('offline_cached_banner'),
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w700,
+                        color: isDark
+                            ? const Color(0xFFFDE68A)
+                            : const Color(0xFF92400E),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
           if (provider.activeAlerts.isEmpty && provider.alerts.isNotEmpty)
             Container(
               width: double.infinity,
@@ -1029,7 +1068,8 @@ class _StationRowCard extends StatelessWidget {
     final brightness = Theme.of(context).brightness;
     final isDark = brightness == Brightness.dark;
     final cs = Theme.of(context).colorScheme;
-    final level = station.riskLevel;
+    final isStale = station.isStale();
+    final level = isStale ? RiskLevel.unknown : station.riskLevel;
     final displayColor = level.colorFor(brightness);
     final remaining = station.remainingToBank;
     final cadenceMin = station.effectiveUpdateIntervalMinutes;
@@ -1038,7 +1078,9 @@ class _StationRowCard extends StatelessWidget {
         : cs.onSurfaceVariant;
 
     final Color marginColor;
-    if (remaining != null) {
+    if (isStale) {
+      marginColor = cs.onSurfaceVariant;
+    } else if (remaining != null) {
       if (remaining <= 0) {
         marginColor = isDark ? const Color(0xFFFF6B6B) : const Color(0xFFB71C1C);
       } else if (remaining <= 1.0) {
@@ -1141,6 +1183,32 @@ class _StationRowCard extends StatelessWidget {
                 mainAxisAlignment: MainAxisAlignment.center,
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
+                  if (isStale)
+                    Container(
+                      margin: const EdgeInsets.only(bottom: 3),
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: isDark
+                            ? const Color(0xFF422006)
+                            : const Color(0xFFFFF7ED),
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(
+                          color: isDark
+                              ? const Color(0xFFFBBF24)
+                              : const Color(0xFFF59E0B),
+                        ),
+                      ),
+                      child: Text(
+                        strings.get('stale_station_badge'),
+                        style: TextStyle(
+                          fontSize: 9.5,
+                          fontWeight: FontWeight.w700,
+                          color: isDark
+                              ? const Color(0xFFFDE68A)
+                              : const Color(0xFFB45309),
+                        ),
+                      ),
+                    ),
                   if (remaining != null) ...[
                     Text(
                       remaining >= 0
