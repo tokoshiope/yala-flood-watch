@@ -7,10 +7,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:yala_flood_app/config/app_config.dart';
 import 'package:yala_flood_app/screens/alerts_screen.dart';
 import 'package:yala_flood_app/screens/app_shell.dart';
+import 'package:yala_flood_app/screens/emergency_screen.dart';
 import 'package:yala_flood_app/screens/settings_screen.dart';
-import 'package:yala_flood_app/screens/shelters_screen.dart';
-import 'package:yala_flood_app/screens/sos_screen.dart';
 import 'package:yala_flood_app/screens/station_detail_screen.dart';
+import 'package:yala_flood_app/screens/stations_screen.dart';
 import 'package:yala_flood_app/services/deep_link_service.dart';
 import 'package:yala_flood_app/services/local_store.dart';
 import 'package:yala_flood_app/services/notification_service.dart';
@@ -136,10 +136,16 @@ class _YalaFloodAppState extends State<YalaFloodApp>
             'ms' => const Locale('ms'),
             _ => const Locale('th', 'TH'),
           };
+          final themeMode = switch (settings.themeMode) {
+            'light' => ThemeMode.light,
+            'dark' => ThemeMode.dark,
+            _ => ThemeMode.system,
+          };
           return MaterialApp(
             title: AppConfig.appName,
             debugShowCheckedModeBanner: false,
             navigatorKey: navigatorKey,
+            themeMode: themeMode,
             theme: ThemeData(
               useMaterial3: true,
               colorScheme: ColorScheme.fromSeed(
@@ -196,10 +202,18 @@ class _YalaFloodAppState extends State<YalaFloodApp>
         );
       case '/alerts':
         return _materialRoute(const AlertsScreen(), settings);
+      case '/stations':
+        return _materialRoute(const StationsScreen(), settings);
       case '/sos':
-        return _materialRoute(const SosScreen(), settings);
+        return _materialRoute(
+          const EmergencyScreen(initialSegment: EmergencySegment.contacts),
+          settings,
+        );
       case '/shelters':
-        return _materialRoute(const SheltersScreen(), settings);
+        return _materialRoute(
+          const EmergencyScreen(initialSegment: EmergencySegment.shelters),
+          settings,
+        );
       case '/settings':
         return _materialRoute(const SettingsScreen(), settings);
       default:

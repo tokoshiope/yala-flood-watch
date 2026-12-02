@@ -15,6 +15,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:yala_flood_app/config/app_config.dart';
 import 'package:yala_flood_app/l10n/app_strings.dart';
 import 'package:yala_flood_app/screens/alerts_screen.dart';
+import 'package:yala_flood_app/screens/stations_screen.dart';
 import 'package:yala_flood_app/services/caching_tile_provider.dart';
 import 'package:yala_flood_app/services/local_store.dart';
 import 'package:yala_flood_app/services/sha256_util.dart';
@@ -267,12 +268,12 @@ void main() {
       expect(offlineNetworkCalls, 0);
     });
 
-    test('AppConfig uses OpenStreetMap primary tiles, cache v2 subdir, and appVersion 1.0.2', () {
+    test('AppConfig uses OpenStreetMap primary tiles, cache v2 subdir, and appVersion 1.0.3', () {
       expect(AppConfig.mapTileUrl(isDark: false), 'https://tile.openstreetmap.org/{z}/{x}/{y}.png');
       expect(AppConfig.mapTileUrl(isDark: true), 'https://tile.openstreetmap.org/{z}/{x}/{y}.png');
       expect(AppConfig.mapTileAttribution, '© OpenStreetMap contributors · Yala 8 Districts');
       expect(AppConfig.tileUserAgent, 'YalaFloodAlert/1.0 (net.yala.floodapp)');
-      expect(AppConfig.appVersion, '1.0.2');
+      expect(AppConfig.appVersion, '1.0.3');
       expect(CachingTileProvider.defaultCacheSubdir, 'yala_map_tiles_v2');
       expect(CachingTileProvider.legacyCacheSubdir, 'yala_map_tiles_v1');
     });
@@ -424,21 +425,25 @@ void main() {
       await tester.pumpWidget(
         ChangeNotifierProvider<AlertProvider>.value(
           value: provider,
-          child: const MaterialApp(home: AlertsScreen()),
+          child: const MaterialApp(home: StationsScreen()),
         ),
       );
       await tester.pumpAndSettle();
 
-      // Critical Strip must be visible at the very top (above station & amphoe lists)
+      // Critical Strip must be visible at the very top (above station list)
       final criticalFinder = find.byKey(const Key('critical_alert_strip'));
       expect(criticalFinder, findsOneWidget);
+
+      // Expand Smart Collapse normal stations so ST_LOW (Lv 1) is visible
+      await tester.tap(find.byKey(const Key('toggle_normal_stations')));
+      await tester.pumpAndSettle();
 
       // Before pinning: ST_CRIT (Lv 5) must be above ST_LOW (Lv 1)
       final critStationTopBefore = tester.getTopLeft(find.byKey(const Key('station_card_ST_CRIT'))).dy;
       final lowStationTopBefore = tester.getTopLeft(find.byKey(const Key('station_card_ST_LOW'))).dy;
       expect(critStationTopBefore, lessThan(lowStationTopBefore));
 
-      // Tap pin on ST_LOW (Lv 1) -> ST_LOW moves above ST_CRIT in the station section,
+      // Tap pin on ST_LOW (Lv 1) -> ST_LOW moves into pinned section above ST_CRIT,
       // while Critical Strip remains ABOVE everything!
       await tester.ensureVisible(find.byKey(const Key('pin_station_ST_LOW')));
       await tester.pumpAndSettle();
@@ -462,7 +467,26 @@ void main() {
       expect(criticalTop, lessThan(lowStationTopAfter), reason: 'Critical Strip must stay above pinned Lv 1 station');
       expect(lowStationTopAfter, lessThan(critStationTopAfter), reason: 'Pinned station must move to top of station section');
 
-      // Scroll down to Amphoe section
+      // Switch to AlertsScreen (Situation) to verify Amphoe pinning + Critical Strip
+      await tester.pumpWidget(
+        ChangeNotifierProvider<AlertProvider>.value(
+          value: provider,
+          child: const MaterialApp(home: AlertsScreen()),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('critical_alert_strip')), findsOneWidget);
+
+      // Expand Smart Collapse normal amphoes so เบตง (Lv 1) is visible
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('toggle_normal_amphoes')),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('toggle_normal_amphoes')));
+      await tester.pumpAndSettle();
+
       await tester.scrollUntilVisible(
         find.byKey(const Key('amphoe_card_เบตง')),
         200,
@@ -470,11 +494,8 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Verify severity DESC ordering in the rendered Amphoe list:
-      // เมืองยะลา (Lv 5) < รามัน (Lv 3) < เบตง (Lv 1)
       expect(provider.snapshot?.amphoes.length, 8);
-      final betongYBefore = tester.getTopLeft(find.byKey(const Key('amphoe_card_เบตง'))).dy;
-      // Pin เบตง (Lv 1) -> moves to top of amphoe section (above เมืองยะลา!)
+      // Pin เบตง (Lv 1) -> appears in "ที่ปักหมุดไว้" section right below Critical Strip!
       await tester.ensureVisible(find.byKey(const Key('pin_amphoe_เบตง')));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('pin_amphoe_เบตง')));
@@ -482,22 +503,26 @@ void main() {
 
       expect(provider.isAmphoePinned('เบตง'), isTrue);
       await tester.scrollUntilVisible(
-        find.byKey(const Key('amphoe_card_เบตง')),
-        -200,
+        find.byKey(const Key('critical_alert_strip')),
+        -250,
         scrollable: find.byType(Scrollable).first,
       );
       await tester.pumpAndSettle();
-      final betongYAfter = tester.getTopLeft(find.byKey(const Key('amphoe_card_เบตง'))).dy;
-      final mueangYAfter = tester.getTopLeft(find.byKey(const Key('amphoe_card_เมืองยะลา'))).dy;
-      expect(betongYAfter, lessThan(mueangYAfter));
-      expect(betongYBefore, isNotNull);
+      final critTopAlerts = tester.getTopLeft(find.byKey(const Key('critical_alert_strip'))).dy;
+      final pinnedSectionTop = tester.getTopLeft(find.byKey(const Key('pinned_section'))).dy;
+      expect(critTopAlerts, lessThan(pinnedSectionTop));
+      expect(find.byKey(const Key('pinned_amphoe_tile_เบตง')), findsOneWidget);
 
-      // Unpin เบตง -> เมืองยะลา (Lv 5) is back on top of amphoe section
-      await tester.ensureVisible(find.byKey(const Key('pin_amphoe_เบตง')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const Key('pin_amphoe_เบตง')));
+      // Unpin เบตง -> removed from pinned section, เมืองยะลา (Lv 5) stays above รามัน (Lv 3)
+      await provider.togglePinnedAmphoe('เบตง');
       await tester.pumpAndSettle();
       expect(provider.isAmphoePinned('เบตง'), isFalse);
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('amphoe_card_เมืองยะลา')),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
       final mueangYUnpinned = tester.getTopLeft(find.byKey(const Key('amphoe_card_เมืองยะลา'))).dy;
       final ramanYUnpinned = tester.getTopLeft(find.byKey(const Key('amphoe_card_รามัน'))).dy;
       expect(mueangYUnpinned, lessThan(ramanYUnpinned));
@@ -539,7 +564,7 @@ void main() {
       await tester.pumpWidget(
         ChangeNotifierProvider<AlertProvider>.value(
           value: provider,
-          child: const MaterialApp(home: AlertsScreen()),
+          child: const MaterialApp(home: StationsScreen()),
         ),
       );
       await tester.pumpAndSettle();

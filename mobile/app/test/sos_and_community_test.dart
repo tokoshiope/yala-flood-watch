@@ -6,8 +6,8 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:yala_flood_app/models/alert_settings.dart';
+import 'package:yala_flood_app/screens/emergency_screen.dart';
 import 'package:yala_flood_app/screens/guide_screen.dart';
-import 'package:yala_flood_app/screens/sos_screen.dart';
 import 'package:yala_flood_app/services/local_store.dart';
 import 'package:yala_flood_app/services/thai_water_service.dart';
 import 'package:yala_flood_app/state/alert_provider.dart';
@@ -29,7 +29,7 @@ void main() {
           value: provider,
           child: MaterialApp(
             theme: ThemeData.dark(useMaterial3: true),
-            home: const SosScreen(),
+            home: const EmergencyScreen(),
           ),
         ),
       );
@@ -58,7 +58,7 @@ void main() {
       await tester.pumpWidget(
         ChangeNotifierProvider<AlertProvider>.value(
           value: provider,
-          child: const MaterialApp(home: SosScreen()),
+          child: const MaterialApp(home: EmergencyScreen()),
         ),
       );
       await tester.pumpAndSettle();

@@ -13,6 +13,7 @@ import 'package:yala_flood_app/models/station.dart';
 import 'package:yala_flood_app/screens/guide_screen.dart';
 import 'package:yala_flood_app/screens/station_detail_screen.dart';
 import 'package:yala_flood_app/services/caching_tile_provider.dart';
+import 'package:yala_flood_app/services/snapshot_service.dart';
 import 'package:yala_flood_app/state/alert_provider.dart';
 import 'package:yala_flood_app/widgets/family_watch_strip.dart';
 import 'package:yala_flood_app/widgets/risk_badge.dart';
@@ -40,6 +41,7 @@ class _HomeScreenState extends State<HomeScreen> {
   String? _drillTumbon;
   bool _pinDropMode = false;
   bool _locatingGps = false;
+  bool _showElevationLayer = false;
 
   // Memoized map polygons so unrelated notifyListeners() calls don't reallocate 400+ polygons
   String? _cachedPolyKey;
@@ -101,7 +103,7 @@ class _HomeScreenState extends State<HomeScreen> {
     });
     for (final b in provider.boundaries) {
       if (b.amphoeTh == amphoeTh) {
-        _mapController.move(b.centroid, 10.6);
+        _mapController.move(b.pinPoint, 10.6);
         break;
       }
     }
@@ -438,11 +440,40 @@ class _HomeScreenState extends State<HomeScreen> {
               ],
             ),
           ),
+        if (_drillTumbon != null)
+          Container(
+            key: const Key('village_zone_approx_notice'),
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            color: Theme.of(context).colorScheme.secondaryContainer,
+            child: Row(
+              children: [
+                Icon(
+                  Icons.info_outline,
+                  size: 14,
+                  color: Theme.of(context).colorScheme.onSecondaryContainer,
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    strings.get('village_zone_approx_notice'),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      color: Theme.of(context).colorScheme.onSecondaryContainer,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
         Expanded(
           child: Stack(
             children: [
               _buildMap(context, provider),
-              // ปุ่มควบคุมตำแหน่ง GPS และปักหมุดบนแผนที่
+              // ปุ่มควบคุมตำแหน่ง GPS, ปักหมุด และสลับชั้นข้อมูลพื้นที่ลุ่มต่ำ (DEM)
               Positioned(
                 right: 10,
                 top: 10,
@@ -462,14 +493,32 @@ class _HomeScreenState extends State<HomeScreen> {
                       active: _pinDropMode || (pinAssessment != null && !pinAssessment.isGps),
                       onPressed: () => setState(() => _pinDropMode = !_pinDropMode),
                     ),
+                    const SizedBox(height: 8),
+                    _MapActionFab(
+                      key: const Key('dem_layer_toggle'),
+                      icon: Icons.terrain,
+                      tooltip: strings.get('dem_layer_btn'),
+                      active: _showElevationLayer,
+                      onPressed: () => setState(
+                        () => _showElevationLayer = !_showElevationLayer,
+                      ),
+                    ),
                   ],
                 ),
               ),
-              // คำอธิบายแถบสีไล่ระดับตามความสูงจากระดับน้ำทะเล (ม.รทก.)
+              // แถบคำอธิบายชั้นข้อมูล: แสดง DEM legend เมื่อเปิดชั้น DEM (แตะปิดได้) หรือปุ่มสวิตช์ขนาดกะทัดรัดเมื่อปิด
               Positioned(
                 left: 10,
                 bottom: pinAssessment != null ? 102 : 10,
-                child: _ElevationLegendChip(strings: strings),
+                child: _showElevationLayer
+                    ? _ElevationLegendChip(
+                        strings: strings,
+                        onClose: () => setState(() => _showElevationLayer = false),
+                      )
+                    : _DemToggleChip(
+                        strings: strings,
+                        onTap: () => setState(() => _showElevationLayer = true),
+                      ),
               ),
               // การ์ดสรุปพิกัดของผู้ใช้ / หมุดปักเทียบระดับน้ำและระดับแจ้งเตือน
               if (pinAssessment != null)
@@ -507,7 +556,8 @@ class _HomeScreenState extends State<HomeScreen> {
         .map((s) => '${s.code}:${s.riskLevel.severity}:${s.displayLevel?.toStringAsFixed(2) ?? ''}')
         .join(',');
     final polyKey = '${_drillAmphoe ?? ''}|${_drillTumbon ?? ''}|'
-        '${isDark ? 1 : 0}|${provider.snapshot?.contentHash ?? ''}|'
+        '${isDark ? 1 : 0}|${_showElevationLayer ? 1 : 0}|'
+        '${provider.snapshot?.contentHash ?? ''}|'
         '${provider.boundaries.length}|${provider.subdistricts.length}|'
         '${provider.elevationZones.length}|${provider.villageZones.length}|$stSig';
     if (_cachedPolyKey == polyKey) {
@@ -530,8 +580,11 @@ class _HomeScreenState extends State<HomeScreen> {
       );
     }
 
-    final elevZones = provider.elevationZonesOf(_drillAmphoe);
-    if (_drillTumbon == null && elevZones.isNotEmpty) {
+    // ชั้นความสูงภูมิประเทศ (DEM) — ปิดเป็นค่าเริ่มต้นเพื่อให้เห็นถนน/แม่น้ำบนแผนที่ชัดเจน (#1)
+    final elevZones = _showElevationLayer
+        ? provider.elevationZonesOf(_drillAmphoe)
+        : const <ElevationBandZone>[];
+    if (_showElevationLayer && _drillTumbon == null && elevZones.isNotEmpty) {
       for (final ez in elevZones) {
         final gradColor = provider.elevationGradientColor(
           ez.elevMid,
@@ -550,15 +603,49 @@ class _HomeScreenState extends State<HomeScreen> {
     }
 
     if (_drillAmphoe == null) {
+      // ระดับจังหวัด: ระบายสีเฉพาะพื้นที่ที่มีผลกระทบ Lv >= 2 (ไม่ระบายสีเขียวทับพื้นที่ Lv 1)
       for (final boundary in provider.boundaries) {
         final level = provider.amphoeAlertLevel(boundary.amphoeTh);
+        var drewAffectedZones = false;
+        if (!_showElevationLayer && level.value >= 2) {
+          final vZones = provider.villageZonesForAmphoe(boundary.amphoeTh);
+          for (final vz in vZones) {
+            final effLv = provider
+                .elevationFloodLevel(
+                  vz.elevationMsl,
+                  vz.amphoeTh,
+                  exposureZone: vz.exposureZone,
+                  relHeightM: vz.relHeightM,
+                )
+                .level;
+            if (effLv >= 2) {
+              drewAffectedZones = true;
+              final fillColor = AlertLevel.fromValue(effLv).color;
+              for (final ring in vz.rings) {
+                polygons.add(
+                  Polygon(
+                    points: ring,
+                    color: fillColor.withValues(alpha: 0.40),
+                    borderColor: Colors.transparent,
+                    borderStrokeWidth: 0,
+                  ),
+                );
+              }
+            }
+          }
+        }
         for (final ring in boundary.rings) {
+          final fillColor = _showElevationLayer
+              ? (elevZones.isEmpty
+                  ? level.color.withValues(alpha: 0.34)
+                  : Colors.transparent)
+              : (level.value >= 2 && !drewAffectedZones
+                  ? level.color.withValues(alpha: 0.28)
+                  : Colors.transparent);
           polygons.add(
             Polygon(
               points: ring,
-              color: elevZones.isEmpty
-                  ? level.color.withValues(alpha: 0.34)
-                  : Colors.transparent,
+              color: fillColor,
               borderColor: isDark ? const Color(0xE6FFFFFF) : const Color(0xFF0F172A),
               borderStrokeWidth: 1.6,
             ),
@@ -566,6 +653,35 @@ class _HomeScreenState extends State<HomeScreen> {
         }
       }
     } else if (_drillTumbon == null) {
+      final ampLv = provider.amphoeAlertLevel(_drillAmphoe!);
+      var drewAffectedZones = false;
+      if (!_showElevationLayer && ampLv.value >= 2) {
+        final vZones = provider.villageZonesForAmphoe(_drillAmphoe!);
+        for (final vz in vZones) {
+          final effLv = provider
+              .elevationFloodLevel(
+                vz.elevationMsl,
+                vz.amphoeTh,
+                exposureZone: vz.exposureZone,
+                relHeightM: vz.relHeightM,
+              )
+              .level;
+          if (effLv >= 2) {
+            drewAffectedZones = true;
+            final fillColor = AlertLevel.fromValue(effLv).color;
+            for (final ring in vz.rings) {
+              polygons.add(
+                Polygon(
+                  points: ring,
+                  color: fillColor.withValues(alpha: 0.40),
+                  borderColor: Colors.transparent,
+                  borderStrokeWidth: 0,
+                ),
+              );
+            }
+          }
+        }
+      }
       final subs = provider.subdistrictsOf(_drillAmphoe!);
       for (final sub in subs) {
         final elev = provider.elevationFloodLevel(
@@ -573,13 +689,18 @@ class _HomeScreenState extends State<HomeScreen> {
           sub.amphoeTh,
         );
         final lv = AlertLevel.fromValue(elev.level);
+        final fillColor = _showElevationLayer
+            ? (elevZones.isEmpty
+                ? lv.color.withValues(alpha: 0.42)
+                : lv.color.withValues(alpha: 0.12))
+            : (lv.value >= 2 && !drewAffectedZones
+                ? lv.color.withValues(alpha: 0.28)
+                : Colors.transparent);
         for (final ring in sub.rings) {
           polygons.add(
             Polygon(
               points: ring,
-              color: elevZones.isEmpty
-                  ? lv.color.withValues(alpha: 0.42)
-                  : lv.color.withValues(alpha: 0.12),
+              color: fillColor,
               borderColor: isDark ? Colors.white : const Color(0xFF1E293B),
               borderStrokeWidth: 1.5,
             ),
@@ -589,19 +710,35 @@ class _HomeScreenState extends State<HomeScreen> {
     } else {
       final vZones = provider.villageZonesOf(_drillAmphoe!, _drillTumbon!);
       for (final vz in vZones) {
-        final gradColor = vz.elevationMsl != null
-            ? provider.elevationGradientColor(
-                vz.elevationMsl!,
-                vz.amphoeTh,
-                exposureZone: vz.exposureZone,
-                relHeightM: vz.relHeightM,
-              )
-            : provider.amphoeAlertLevel(vz.amphoeTh).color;
+        final effLv = provider
+            .elevationFloodLevel(
+              vz.elevationMsl,
+              vz.amphoeTh,
+              exposureZone: vz.exposureZone,
+              relHeightM: vz.relHeightM,
+            )
+            .level;
+        final Color fillColor;
+        if (_showElevationLayer) {
+          final gradColor = vz.elevationMsl != null
+              ? provider.elevationGradientColor(
+                  vz.elevationMsl!,
+                  vz.amphoeTh,
+                  exposureZone: vz.exposureZone,
+                  relHeightM: vz.relHeightM,
+                )
+              : provider.amphoeAlertLevel(vz.amphoeTh).color;
+          fillColor = gradColor.withValues(alpha: 0.34);
+        } else {
+          fillColor = effLv >= 2
+              ? AlertLevel.fromValue(effLv).color.withValues(alpha: 0.38)
+              : Colors.transparent;
+        }
         for (final ring in vz.rings) {
           polygons.add(
             Polygon(
               points: ring,
-              color: gradColor.withValues(alpha: 0.34),
+              color: fillColor,
               borderColor: isDark ? Colors.white70 : const Color(0xAA0F172A),
               borderStrokeWidth: 1.1,
             ),
@@ -642,17 +779,47 @@ class _HomeScreenState extends State<HomeScreen> {
     final areaMarkers = <Marker>[];
 
     if (_drillAmphoe == null) {
+      // หมุดศาลากลางจังหวัดยะลา (6.5413, 101.2803)
+      final provOffice = provider.provinceOffice;
+      areaMarkers.add(
+        Marker(
+          point: provOffice.point,
+          width: 28,
+          height: 28,
+          alignment: Alignment.center,
+          child: Tooltip(
+            message: strings.get('province_office_label'),
+            child: Container(
+              key: const Key('province_office_marker'),
+              decoration: BoxDecoration(
+                color: const Color(0xFF0E5FA6),
+                shape: BoxShape.circle,
+                border: Border.all(color: Colors.white, width: 2),
+                boxShadow: const [
+                  BoxShadow(color: Color(0x55000000), blurRadius: 4),
+                ],
+              ),
+              child: const Icon(
+                Icons.account_balance,
+                size: 14,
+                color: Colors.white,
+              ),
+            ),
+          ),
+        ),
+      );
+      // หมุด 8 อำเภอ วางตรงพิกัดที่ว่าการอำเภอทั้ง 8 แห่ง
       for (final boundary in provider.boundaries) {
         final level = provider.amphoeAlertLevel(boundary.amphoeTh);
         final borderColor = level.colorFor(Theme.of(context).brightness);
         areaMarkers.add(
           Marker(
-            point: boundary.centroid,
+            point: boundary.pinPoint,
             width: 126,
             height: 28,
-            child: GestureDetector(
-              onTap: () => _drillToAmphoe(provider, boundary.amphoeTh),
-              child: Center(
+            child: Center(
+              child: GestureDetector(
+                onTap: () => _drillToAmphoe(provider, boundary.amphoeTh),
                 child: Container(
                   padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
                   decoration: BoxDecoration(
@@ -781,8 +948,10 @@ class _HomeScreenState extends State<HomeScreen> {
       }
     }
 
-    // หมุดสถานีวัดระดับน้ำ แสดงชื่อสถานีจริง (เช่น บ้านปายอยือนิ)
+    // หมุดสถานีวัดระดับน้ำ: ระดับจังหวัดแสดงจุด/หยดน้ำกะทัดรัดไม่บังป้ายอำเภอและศาลากลาง
+    // เมื่อซูมเข้าอำเภอแสดงป้ายชื่อสถานีจริงเต็มรูปแบบ (เช่น บ้านปายอยือนิ)
     final stationMarkers = <Marker>[];
+    final isProvinceView = _drillAmphoe == null;
     if (_drillTumbon == null) {
       for (final station in provider.stations) {
         final lat = station.lat;
@@ -792,12 +961,14 @@ class _HomeScreenState extends State<HomeScreen> {
         stationMarkers.add(
           Marker(
             point: LatLng(lat, lng),
-            width: 138,
-            height: 60,
-            alignment: Alignment.topCenter,
+            width: isProvinceView ? 28 : 138,
+            height: isProvinceView ? 28 : 60,
+            alignment: isProvinceView ? Alignment.center : Alignment.topCenter,
             child: StationMarker(
+              key: Key('station_marker_${station.code}'),
               station: station,
               strings: strings,
+              showLabel: !isProvinceView,
               selected: _selectedCode == station.code,
               onTap: () {
                 setState(() => _selectedCode = station.code);
@@ -868,8 +1039,34 @@ class _HomeScreenState extends State<HomeScreen> {
         onTap: (_, pt) {
           if (_pinDropMode) {
             _dropPinAt(provider, pt);
-          } else {
+            return;
+          }
+          if (_selectedCode != null) {
             setState(() => _selectedCode = null);
+            return;
+          }
+          // Tap-on-Polygon Drill-Down (#2): แตะพื้นที่โพลิกอนเพื่อซูมเข้าอำเภอ/ตำบล
+          if (_drillAmphoe == null) {
+            for (final b in provider.boundaries) {
+              if (SnapshotService.pointInRings(pt, b.rings)) {
+                _drillToAmphoe(provider, b.amphoeTh);
+                return;
+              }
+            }
+          } else if (_drillTumbon == null) {
+            for (final sub in provider.subdistrictsOf(_drillAmphoe!)) {
+              if (SnapshotService.pointInRings(pt, sub.rings)) {
+                _drillToTumbon(provider, sub.amphoeTh, sub.tumbonTh);
+                return;
+              }
+            }
+            for (final b in provider.boundaries) {
+              if (b.amphoeTh != _drillAmphoe &&
+                  SnapshotService.pointInRings(pt, b.rings)) {
+                _drillToAmphoe(provider, b.amphoeTh);
+                return;
+              }
+            }
           }
         },
         onLongPress: (_, pt) => _dropPinAt(provider, pt),
@@ -884,8 +1081,13 @@ class _HomeScreenState extends State<HomeScreen> {
           maxZoom: 18,
         ),
         if (polygons.isNotEmpty) PolygonLayer(polygons: polygons),
-        if (areaMarkers.isNotEmpty) MarkerLayer(markers: areaMarkers),
-        if (stationMarkers.isNotEmpty) MarkerLayer(markers: stationMarkers),
+        if (isProvinceView) ...[
+          if (stationMarkers.isNotEmpty) MarkerLayer(markers: stationMarkers),
+          if (areaMarkers.isNotEmpty) MarkerLayer(markers: areaMarkers),
+        ] else ...[
+          if (areaMarkers.isNotEmpty) MarkerLayer(markers: areaMarkers),
+          if (stationMarkers.isNotEmpty) MarkerLayer(markers: stationMarkers),
+        ],
         if (userMarkers.isNotEmpty) MarkerLayer(markers: userMarkers),
         RichAttributionWidget(
           attributions: [
@@ -988,6 +1190,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
 class _MapActionFab extends StatelessWidget {
   const _MapActionFab({
+    super.key,
     required this.icon,
     required this.tooltip,
     required this.onPressed,
@@ -1046,88 +1249,164 @@ class _MapActionFab extends StatelessWidget {
   }
 }
 
-class _ElevationLegendChip extends StatelessWidget {
-  const _ElevationLegendChip({required this.strings});
+class _DemToggleChip extends StatelessWidget {
+  const _DemToggleChip({required this.strings, required this.onTap});
 
   final AppStrings strings;
+  final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-      decoration: BoxDecoration(
-        color: isDark ? const Color(0xEB0F172A) : const Color(0xF0FFFFFF),
+    return Material(
+      color: isDark ? const Color(0xEB0F172A) : const Color(0xF5FFFFFF),
+      elevation: 3,
+      shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(10),
-        border: Border.all(
+        side: BorderSide(
           color: isDark ? Colors.white24 : const Color(0x28000000),
         ),
-        boxShadow: const [BoxShadow(color: Color(0x33000000), blurRadius: 4)],
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(
-            strings.get('elev_legend_title'),
-            style: TextStyle(
-              fontSize: 9.5,
-              fontWeight: FontWeight.w800,
-              color: isDark ? Colors.white : const Color(0xFF0F172A),
-            ),
-          ),
-          const SizedBox(height: 4),
-          Container(
-            width: 158,
-            height: 7,
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(4),
-              gradient: const LinearGradient(
-                colors: [
-                  Color(0xFFB71C1C),
-                  Color(0xFFEF6C00),
-                  Color(0xFFF9A825),
-                  Color(0xFF66BB6A),
-                  Color(0xFF1B5E20),
-                ],
+      child: InkWell(
+        borderRadius: BorderRadius.circular(10),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Icons.terrain,
+                size: 14,
+                color: isDark ? const Color(0xFF7DD3FC) : const Color(0xFF0E5FA6),
               ),
-            ),
+              const SizedBox(width: 5),
+              Text(
+                strings.get('dem_layer_btn'),
+                style: TextStyle(
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w700,
+                  color: isDark ? Colors.white : const Color(0xFF0F172A),
+                ),
+              ),
+            ],
           ),
-          const SizedBox(height: 2),
-          SizedBox(
-            width: 158,
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    strings.get('elev_low_risk'),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 8.5,
-                      fontWeight: FontWeight.w700,
-                      color: isDark ? Colors.white70 : const Color(0xFF334155),
+        ),
+      ),
+    );
+  }
+}
+
+class _ElevationLegendChip extends StatelessWidget {
+  const _ElevationLegendChip({
+    required this.strings,
+    required this.onClose,
+  });
+
+  final AppStrings strings;
+  final VoidCallback onClose;
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return Material(
+      color: isDark ? const Color(0xEB0F172A) : const Color(0xF0FFFFFF),
+      elevation: 3,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(10),
+        side: BorderSide(
+          color: isDark ? Colors.white24 : const Color(0x28000000),
+        ),
+      ),
+      child: InkWell(
+        key: const Key('dem_legend_close'),
+        borderRadius: BorderRadius.circular(10),
+        onTap: onClose,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SizedBox(
+                width: 158,
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        strings.get('elev_legend_title'),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 9.5,
+                          fontWeight: FontWeight.w800,
+                          color: isDark ? Colors.white : const Color(0xFF0F172A),
+                        ),
+                      ),
                     ),
+                    const SizedBox(width: 4),
+                    Icon(
+                      Icons.close,
+                      size: 13,
+                      color: isDark ? Colors.white70 : const Color(0xFF475569),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 4),
+              Container(
+                width: 158,
+                height: 7,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(4),
+                  gradient: const LinearGradient(
+                    colors: [
+                      Color(0xFFB71C1C),
+                      Color(0xFFEF6C00),
+                      Color(0xFFF9A825),
+                      Color(0xFF66BB6A),
+                      Color(0xFF1B5E20),
+                    ],
                   ),
                 ),
-                const SizedBox(width: 4),
-                Expanded(
-                  child: Text(
-                    strings.get('elev_high_safe'),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    textAlign: TextAlign.right,
-                    style: TextStyle(
-                      fontSize: 8.5,
-                      fontWeight: FontWeight.w700,
-                      color: isDark ? Colors.white70 : const Color(0xFF334155),
+              ),
+              const SizedBox(height: 2),
+              SizedBox(
+                width: 158,
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        strings.get('elev_low_risk'),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 8.5,
+                          fontWeight: FontWeight.w700,
+                          color: isDark ? Colors.white70 : const Color(0xFF334155),
+                        ),
+                      ),
                     ),
-                  ),
+                    const SizedBox(width: 4),
+                    Expanded(
+                      child: Text(
+                        strings.get('elev_high_safe'),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.right,
+                        style: TextStyle(
+                          fontSize: 8.5,
+                          fontWeight: FontWeight.w700,
+                          color: isDark ? Colors.white70 : const Color(0xFF334155),
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
-              ],
-            ),
+              ),
+            ],
           ),
-        ],
+        ),
       ),
     );
   }

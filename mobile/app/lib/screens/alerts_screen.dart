@@ -8,15 +8,21 @@ import 'package:yala_flood_app/models/alert.dart';
 import 'package:yala_flood_app/models/flood_snapshot.dart';
 import 'package:yala_flood_app/models/risk_level.dart';
 import 'package:yala_flood_app/models/station.dart';
+import 'package:yala_flood_app/screens/amphoe_detail_screen.dart';
 import 'package:yala_flood_app/screens/station_detail_screen.dart';
 import 'package:yala_flood_app/state/alert_provider.dart';
+import 'package:yala_flood_app/widgets/flood_status_widgets.dart';
 import 'package:yala_flood_app/widgets/risk_badge.dart';
 
-/// แถบที่ 2 "ข้อมูล":
-/// 1) กราฟแท่งพยากรณ์ฝนรายชั่วโมงแนว iOS Weather (เวลาไทย UTC+7)
-/// 2) ประกาศแจ้งเตือนล่าสุดพร้อมระบุหมู่บ้าน/ตำบลที่ได้รับผลกระทบ
-/// 3) สรุปสถานการณ์ทั้ง 8 อำเภอ เน้นระบุชื่อหมู่บ้านและตำบลที่ต้องเฝ้าระวังชัดเจน
-/// 4) สถานีวัดระดับน้ำ 14 แห่ง เน้นแสดง "ระยะเหลือถึงตลิ่ง" เป็นหลัก + ป้ายความถี่อัปเดตจริง
+typedef SituationScreen = AlertsScreen;
+
+/// แท็บที่ 2 "สถานการณ์":
+/// 1) CriticalAlertStrip (Lv 4–5 แสดงบนสุดเสมอ ห้ามถูกบังด้วยการปักหมุด — LL-019)
+/// 2) แบนเนอร์ Offline (ถ้าออฟไลน์)
+/// 3) หมวด "ที่ปักหมุดไว้" (#5) แสดงการ์ดอำเภอ/สถานีที่ปักหมุดแบบกระชับ
+/// 4) กราฟพยากรณ์ฝนรายชั่วโมงแนว iOS Weather (ไม่ซ่อนเงียบเมื่อข้อมูลว่าง + แสดงป้ายแคชล่าสุด)
+/// 5) ประกาศแจ้งเตือนล่าสุด
+/// 6) สถานการณ์รายอำเภอ (8 อำเภอ) พร้อม Smart Collapse (#6) และแตะดูรายละเอียดทุกตำบล/หมู่บ้าน (#11)
 class AlertsScreen extends StatefulWidget {
   const AlertsScreen({super.key});
 
@@ -27,6 +33,7 @@ class AlertsScreen extends StatefulWidget {
 class _AlertsScreenState extends State<AlertsScreen> {
   bool _rainDrawerOpen = true;
   String? _selectedRainAmphoe;
+  bool? _normalAmphoesExpandedOverride;
 
   AmphoeForecastSummary? _focusAmphoeForecast(AlertProvider provider) {
     final snap = provider.snapshot;
@@ -39,35 +46,10 @@ class _AlertsScreenState extends State<AlertsScreen> {
     return snap.amphoes.first;
   }
 
-  List<Station> _sortedStations(AlertProvider provider) {
-    final list = [...provider.stations];
-    list.sort((a, b) {
-      final aPinned = provider.isStationPinned(a.code);
-      final bPinned = provider.isStationPinned(b.code);
-      if (aPinned != bPinned) return aPinned ? -1 : 1;
-
-      final aSev = a.isStale() ? 0 : a.riskLevel.severity;
-      final bSev = b.isStale() ? 0 : b.riskLevel.severity;
-      final byRisk = bSev.compareTo(aSev);
-      if (byRisk != 0) return byRisk;
-      // เน้นเรียงสถานีที่เหลือระยะถึงตลิ่งน้อยที่สุด (ใกล้ล้นตลิ่ง) ขึ้นก่อน
-      final aRem = a.remainingToBank;
-      final bRem = b.remainingToBank;
-      if (aRem != null && bRem != null) {
-        final byRem = aRem.compareTo(bRem);
-        if (byRem != 0) return byRem;
-      } else if (aRem != null) {
-        return -1;
-      } else if (bRem != null) {
-        return 1;
-      }
-      return a.nameTh.compareTo(b.nameTh);
-    });
-    return list;
-  }
-
   List<AmphoeForecastSummary> _sortedAmphoes(AlertProvider provider) {
-    final list = [...(provider.snapshot?.amphoes ?? const <AmphoeForecastSummary>[])];
+    final list = [
+      ...(provider.snapshot?.amphoes ?? const <AmphoeForecastSummary>[]),
+    ];
     list.sort((a, b) {
       final aPinned = provider.isAmphoePinned(a.amphoeTh);
       final bPinned = provider.isAmphoePinned(b.amphoeTh);
@@ -82,6 +64,67 @@ class _AlertsScreenState extends State<AlertsScreen> {
     return list;
   }
 
+  void _openAmphoeDetail(BuildContext context, String amphoeTh) {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => AmphoeDetailScreen(amphoeTh: amphoeTh),
+      ),
+    );
+  }
+
+  void _openStationDetail(
+    BuildContext context,
+    AlertProvider provider,
+    Station station,
+  ) {
+    provider.setSelectedStation(station.code);
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => StationDetailScreen(stationCode: station.code),
+      ),
+    );
+  }
+
+  void _toggleAmphoePin(
+    BuildContext context,
+    AlertProvider provider,
+    String amphoeTh,
+  ) {
+    final strings = provider.strings;
+    final wasPinned = provider.isAmphoePinned(amphoeTh);
+    provider.togglePinnedAmphoe(amphoeTh);
+    ScaffoldMessenger.of(context)
+      ..clearSnackBars()
+      ..showSnackBar(
+        SnackBar(
+          duration: const Duration(seconds: 2),
+          content: Text(
+            strings.get(wasPinned ? 'unpinned_snack' : 'pinned_to_top_snack'),
+          ),
+        ),
+      );
+  }
+
+  void _toggleStationPin(
+    BuildContext context,
+    AlertProvider provider,
+    Station station,
+  ) {
+    final strings = provider.strings;
+    final wasPinned = provider.isStationPinned(station.code);
+    provider.togglePinnedStation(station.code);
+    ScaffoldMessenger.of(context)
+      ..clearSnackBars()
+      ..showSnackBar(
+        SnackBar(
+          duration: const Duration(seconds: 2),
+          content: Text(
+            strings.get(wasPinned ? 'unpinned_snack' : 'pinned_to_top_snack'),
+          ),
+        ),
+      );
+  }
+
   @override
   Widget build(BuildContext context) {
     final provider = context.watch<AlertProvider>();
@@ -91,10 +134,8 @@ class _AlertsScreenState extends State<AlertsScreen> {
     final rawAmphoeList =
         provider.snapshot?.amphoes ?? const <AmphoeForecastSummary>[];
     final amphoeList = _sortedAmphoes(provider);
-    final stations = _sortedStations(provider);
 
-    // Life-Safety Critical-Always-Visible Guard:
-    // พื้นที่หรือสถานีสดใด ๆ ที่อยู่ในระดับ 4–5 ต้องแสดงบนสุดของหน้าเสมอ แม้ผู้ใช้ปักหมุดพื้นที่ระดับ 1–2
+    // 1. Life-Safety Critical Strip (Lv 4–5 always on top — LL-019)
     final criticalAmphoes = rawAmphoeList.where((a) => a.level >= 4).toList()
       ..sort((a, b) {
         final byLv = b.level.compareTo(a.level);
@@ -107,7 +148,23 @@ class _AlertsScreenState extends State<AlertsScreen> {
         final byLv = b.riskLevel.severity.compareTo(a.riskLevel.severity);
         return byLv != 0 ? byLv : a.nameTh.compareTo(b.nameTh);
       });
-    final hasCritical = criticalAmphoes.isNotEmpty || criticalStations.isNotEmpty;
+    final hasCritical =
+        criticalAmphoes.isNotEmpty || criticalStations.isNotEmpty;
+
+    // 3. Pinned items (#5)
+    final pinnedAmphoes =
+        amphoeList.where((a) => provider.isAmphoePinned(a.amphoeTh)).toList();
+    final pinnedStations = provider.stations
+        .where((s) => provider.isStationPinned(s.code))
+        .toList()
+      ..sort((a, b) => b.riskLevel.severity.compareTo(a.riskLevel.severity));
+    final hasPinned = pinnedAmphoes.isNotEmpty || pinnedStations.isNotEmpty;
+
+    // 6. Smart Collapse (#6) for Amphoes: Lv >= 2 ALWAYS expanded; Lv 1 collapsible
+    final elevatedAmphoes = amphoeList.where((a) => a.level >= 2).toList();
+    final normalAmphoes = amphoeList.where((a) => a.level < 2).toList();
+    final normalExpanded =
+        _normalAmphoesExpandedOverride ?? elevatedAmphoes.isEmpty;
 
     return Scaffold(
       appBar: AppBar(
@@ -131,63 +188,81 @@ class _AlertsScreenState extends State<AlertsScreen> {
       body: ListView(
         padding: const EdgeInsets.fromLTRB(12, 8, 12, 28),
         children: [
-          // 0. Life-Safety Critical Strip (ระดับ 4–5 แสดงบนสุดเสมอ ห้ามถูกบังด้วยการปักหมุดระดับ 1–2)
+          // 1. Life-Safety Critical Strip (Lv 4–5 always on top)
           if (hasCritical) ...[
-            _CriticalAlertStrip(
+            CriticalAlertStrip(
               criticalAmphoes: criticalAmphoes,
               criticalStations: criticalStations,
               strings: strings,
-              onTapStation: (station) {
-                provider.setSelectedStation(station.code);
-                Navigator.of(context).push(
-                  MaterialPageRoute<void>(
-                    builder: (_) =>
-                        StationDetailScreen(stationCode: station.code),
-                  ),
-                );
-              },
+              onTapAmphoe: (amp) => _openAmphoeDetail(context, amp.amphoeTh),
+              onTapStation: (st) => _openStationDetail(context, provider, st),
             ),
             const SizedBox(height: 10),
           ],
+
+          // 2. แบนเนอร์ Offline
           if (provider.isOffline)
+            OfflineStatusBanner(
+              strings: strings,
+              lastUpdated: provider.lastUpdated,
+            ),
+
+          // 3. หมวด "ที่ปักหมุดไว้" (#5)
+          if (hasPinned) ...[
             Container(
-              width: double.infinity,
-              margin: const EdgeInsets.only(bottom: 10),
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              decoration: BoxDecoration(
-                color: isDark ? const Color(0xFF422006) : const Color(0xFFFFF7ED),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(
-                  color: isDark ? const Color(0xFFFBBF24) : const Color(0xFFF59E0B),
-                ),
-              ),
-              child: Row(
+              key: const Key('pinned_section'),
+              margin: const EdgeInsets.only(bottom: 12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Icon(
-                    Icons.wifi_off,
-                    size: 18,
-                    color: isDark
-                        ? const Color(0xFFFDE68A)
-                        : const Color(0xFFB45309),
+                  SectionHeader(
+                    icon: Icons.push_pin,
+                    title:
+                        '${strings.get('pinned_section_header')} (${pinnedAmphoes.length + pinnedStations.length})',
                   ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      provider.lastUpdated != null
-                          ? '${strings.get('offline_cached_banner')} (${strings.formatTime(provider.lastUpdated!)})'
-                          : strings.get('offline_cached_banner'),
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w700,
-                        color: isDark
-                            ? const Color(0xFFFDE68A)
-                            : const Color(0xFF92400E),
+                  const SizedBox(height: 6),
+                  for (final amp in pinnedAmphoes)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: _CompactPinnedAmphoeTile(
+                        amphoe: amp,
+                        strings: strings,
+                        onTap: () => _openAmphoeDetail(context, amp.amphoeTh),
+                        onUnpin: () =>
+                            _toggleAmphoePin(context, provider, amp.amphoeTh),
                       ),
                     ),
-                  ),
+                  for (final st in pinnedStations)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: _CompactPinnedStationTile(
+                        station: st,
+                        strings: strings,
+                        onTap: () => _openStationDetail(context, provider, st),
+                        onUnpin: () => _toggleStationPin(context, provider, st),
+                      ),
+                    ),
                 ],
               ),
             ),
+          ],
+
+          // 4. กราฟพยากรณ์ฝนรายชั่วโมง (ห้ามซ่อนเงียบเมื่อข้อมูลว่าง — #4)
+          if (focusAmphoe != null) ...[
+            _RainForecastCard(
+              amphoes: amphoeList,
+              selected: focusAmphoe,
+              expanded: _rainDrawerOpen,
+              strings: strings,
+              onSelectAmphoe: (amp) =>
+                  setState(() => _selectedRainAmphoe = amp),
+              onToggle: () =>
+                  setState(() => _rainDrawerOpen = !_rainDrawerOpen),
+            ),
+            const SizedBox(height: 12),
+          ],
+
+          // 5. ประกาศแจ้งเตือนล่าสุด
           if (provider.activeAlerts.isEmpty && provider.alerts.isNotEmpty)
             Container(
               width: double.infinity,
@@ -196,7 +271,8 @@ class _AlertsScreenState extends State<AlertsScreen> {
                 color: isDark ? const Color(0xFF1B3A26) : const Color(0xFFE8F5E9),
                 borderRadius: BorderRadius.circular(12),
                 border: Border.all(
-                  color: isDark ? const Color(0xFF4CAF50) : const Color(0xFFA5D6A7),
+                  color:
+                      isDark ? const Color(0xFF4CAF50) : const Color(0xFFA5D6A7),
                 ),
               ),
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
@@ -225,25 +301,8 @@ class _AlertsScreenState extends State<AlertsScreen> {
                 ],
               ),
             ),
-
-          // 1. กราฟแท่งพยากรณ์ฝนรายชั่วโมงแนว iOS Weather (เวลาไทย UTC+7)
-          if (focusAmphoe != null && focusAmphoe.hourlyNext24h.isNotEmpty) ...[
-            _RainForecastCard(
-              amphoes: amphoeList,
-              selected: focusAmphoe,
-              expanded: _rainDrawerOpen,
-              strings: strings,
-              onSelectAmphoe: (amp) =>
-                  setState(() => _selectedRainAmphoe = amp),
-              onToggle: () =>
-                  setState(() => _rainDrawerOpen = !_rainDrawerOpen),
-            ),
-            const SizedBox(height: 12),
-          ],
-
-          // 2. รายการแจ้งเตือนที่สำคัญ พร้อมระบุตำบล/หมู่บ้าน
           if (provider.alerts.isNotEmpty) ...[
-            _SectionHeader(
+            SectionHeader(
               icon: Icons.campaign_outlined,
               title:
                   '${strings.get('latest_alerts_header')} (${provider.alerts.length})',
@@ -257,58 +316,16 @@ class _AlertsScreenState extends State<AlertsScreen> {
             const SizedBox(height: 8),
           ],
 
-          // 3. สถานีวัดระดับน้ำทั้งหมด — เน้นแสดงระยะเหลือถึงตลิ่งเป็นหลัก
-          _SectionHeader(
-            icon: Icons.water_outlined,
-            title:
-                '${strings.get('latest_stations')} (${stations.length} ${strings.get('stations_unit')})',
-          ),
-          const SizedBox(height: 6),
-          for (final station in stations)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 8),
-              child: _StationRowCard(
-                station: station,
-                strings: strings,
-                pinned: provider.isStationPinned(station.code),
-                onTogglePin: () {
-                  final wasPinned = provider.isStationPinned(station.code);
-                  provider.togglePinnedStation(station.code);
-                  ScaffoldMessenger.of(context)
-                    ..clearSnackBars()
-                    ..showSnackBar(
-                      SnackBar(
-                        duration: const Duration(seconds: 2),
-                        content: Text(
-                          strings.get(
-                            wasPinned ? 'unpinned_snack' : 'pinned_to_top_snack',
-                          ),
-                        ),
-                      ),
-                    );
-                },
-                onTap: () {
-                  provider.setSelectedStation(station.code);
-                  Navigator.of(context).push(
-                    MaterialPageRoute<void>(
-                      builder: (_) =>
-                          StationDetailScreen(stationCode: station.code),
-                    ),
-                  );
-                },
-              ),
-            ),
-          const SizedBox(height: 8),
-
-          // 4. สรุปสถานการณ์ทั้ง 8 อำเภอ — เน้นเตือนชัดเจนระดับหมู่บ้านและตำบล (เรียงปักหมุด + ระดับความเสี่ยงมากไปน้อย)
+          // 6. สถานการณ์รายอำเภอ (8 อำเภอ) + Smart Collapse (#6)
           if (amphoeList.isNotEmpty) ...[
-            _SectionHeader(
+            SectionHeader(
               icon: Icons.location_city_outlined,
               title:
                   '${strings.get('district_summary_header')} (${amphoeList.length} ${strings.get('districts_unit')})',
             ),
             const SizedBox(height: 6),
-            for (final amp in amphoeList)
+            // อำเภอ Lv >= 2 แสดงเปิดเสมอ ห้ามย่อซ่อน
+            for (final amp in elevatedAmphoes)
               Padding(
                 padding: const EdgeInsets.only(bottom: 8),
                 child: _AmphoeStatusCard(
@@ -316,26 +333,38 @@ class _AlertsScreenState extends State<AlertsScreen> {
                   provider: provider,
                   strings: strings,
                   pinned: provider.isAmphoePinned(amp.amphoeTh),
-                  onTogglePin: () {
-                    final wasPinned = provider.isAmphoePinned(amp.amphoeTh);
-                    provider.togglePinnedAmphoe(amp.amphoeTh);
-                    ScaffoldMessenger.of(context)
-                      ..clearSnackBars()
-                      ..showSnackBar(
-                        SnackBar(
-                          duration: const Duration(seconds: 2),
-                          content: Text(
-                            strings.get(
-                              wasPinned
-                                  ? 'unpinned_snack'
-                                  : 'pinned_to_top_snack',
-                            ),
-                          ),
-                        ),
-                      );
-                  },
+                  onTap: () => _openAmphoeDetail(context, amp.amphoeTh),
+                  onTogglePin: () =>
+                      _toggleAmphoePin(context, provider, amp.amphoeTh),
                 ),
               ),
+            if (normalAmphoes.isNotEmpty) ...[
+              SmartCollapseToggleHeader(
+                key: const Key('toggle_normal_amphoes'),
+                title:
+                    '${strings.get('normal_amphoes_group')} (${normalAmphoes.length} ${strings.get('districts_unit')})',
+                expanded: normalExpanded,
+                strings: strings,
+                onToggle: () => setState(
+                  () => _normalAmphoesExpandedOverride = !normalExpanded,
+                ),
+              ),
+              const SizedBox(height: 8),
+              if (normalExpanded)
+                for (final amp in normalAmphoes)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: _AmphoeStatusCard(
+                      amphoe: amp,
+                      provider: provider,
+                      strings: strings,
+                      pinned: provider.isAmphoePinned(amp.amphoeTh),
+                      onTap: () => _openAmphoeDetail(context, amp.amphoeTh),
+                      onTogglePin: () =>
+                          _toggleAmphoePin(context, provider, amp.amphoeTh),
+                    ),
+                  ),
+            ],
           ],
         ],
       ),
@@ -343,197 +372,165 @@ class _AlertsScreenState extends State<AlertsScreen> {
   }
 }
 
-class _SectionHeader extends StatelessWidget {
-  const _SectionHeader({required this.icon, required this.title});
+class _CompactPinnedAmphoeTile extends StatelessWidget {
+  const _CompactPinnedAmphoeTile({
+    required this.amphoe,
+    required this.strings,
+    required this.onTap,
+    required this.onUnpin,
+  });
 
-  final IconData icon;
-  final String title;
+  final AmphoeForecastSummary amphoe;
+  final AppStrings strings;
+  final VoidCallback onTap;
+  final VoidCallback onUnpin;
 
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    return Row(
-      children: [
-        Icon(icon, size: 18, color: cs.primary),
-        const SizedBox(width: 6),
-        Expanded(
-          child: Text(
-            title,
-            style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                  fontWeight: FontWeight.w800,
-                  color: cs.onSurface,
-                ),
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-/// แถบแจ้งเตือนวิกฤต (ระดับ 4–5) ที่แสดงบนสุดของหน้า AlertsScreen เสมอตามกฎ Life-Safety
-/// เพื่อไม่ให้การปักหมุดพื้นที่ระดับปกติ (Lv 1–2) บังเหตุวิกฤตในพื้นที่อื่นของ จ.ยะลา
-class _CriticalAlertStrip extends StatelessWidget {
-  const _CriticalAlertStrip({
-    required this.criticalAmphoes,
-    required this.criticalStations,
-    required this.strings,
-    required this.onTapStation,
-  });
-
-  final List<AmphoeForecastSummary> criticalAmphoes;
-  final List<Station> criticalStations;
-  final AppStrings strings;
-  final ValueChanged<Station> onTapStation;
-
-  @override
-  Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final bg = isDark ? const Color(0xFF3F1215) : const Color(0xFFFEF2F2);
-    final border = isDark ? const Color(0xFFF87171) : const Color(0xFFDC2626);
-    final titleColor = isDark ? const Color(0xFFFECACA) : const Color(0xFF991B1B);
-    final subColor = isDark ? const Color(0xFFFCA5A5) : const Color(0xFF7F1D1D);
-
-    return Container(
-      key: const Key('critical_alert_strip'),
-      width: double.infinity,
-      padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
-      decoration: BoxDecoration(
-        color: bg,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: border, width: 1.6),
+    final lv = AlertLevel.fromValue(amphoe.level);
+    return Card(
+      key: Key('pinned_amphoe_tile_${amphoe.amphoeTh}'),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: BorderSide(color: cs.primary.withValues(alpha: 0.45), width: 1.2),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 8, 6, 8),
+          child: Row(
             children: [
-              Icon(Icons.warning_amber_rounded, size: 20, color: border),
+              Icon(Icons.location_city, size: 18, color: cs.primary),
               const SizedBox(width: 8),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      strings.get('critical_strip_title'),
-                      style: TextStyle(
+                      strings.amphoePrefixed(amphoe.amphoeTh),
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w800,
                         fontSize: 13.5,
-                        fontWeight: FontWeight.w900,
-                        color: titleColor,
                       ),
                     ),
-                    const SizedBox(height: 2),
                     Text(
-                      strings.get('critical_strip_hint'),
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w600,
-                        color: subColor,
-                      ),
+                      '${strings.get('rain_24h_label')} ${amphoe.rain24hMaxMm.toStringAsFixed(1)} ${strings.get('unit_mm')} · '
+                      '${strings.get('forecast_24h_label')} ${amphoe.forecast24hMm.toStringAsFixed(1)} ${strings.get('unit_mm')}',
+                      style: TextStyle(fontSize: 11.5, color: cs.onSurfaceVariant),
                     ),
                   ],
                 ),
               ),
+              const SizedBox(width: 6),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2.5),
+                decoration: BoxDecoration(
+                  color: lv.color,
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Text(
+                  strings.alertLevelLabel(lv.value),
+                  style: TextStyle(
+                    color: lv.onSolidColor,
+                    fontWeight: FontWeight.w800,
+                    fontSize: 10.5,
+                  ),
+                ),
+              ),
+              IconButton(
+                tooltip: strings.get('unpin_card_tooltip'),
+                constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
+                padding: EdgeInsets.zero,
+                onPressed: onUnpin,
+                icon: Icon(Icons.push_pin, size: 18, color: cs.primary),
+              ),
             ],
           ),
-          const SizedBox(height: 8),
-          Wrap(
-            spacing: 6,
-            runSpacing: 6,
-            children: [
-              for (final amp in criticalAmphoes)
-                _CriticalChip(
-                  label:
-                      '${strings.amphoePrefixed(amp.amphoeTh)} · ${strings.alertLevelLabel(amp.level)}',
-                  levelValue: amp.level,
-                ),
-              for (final st in criticalStations)
-                _CriticalChip(
-                  label:
-                      '${strings.stationFullName(st)} · ${strings.riskLevelLabel(st.riskLevel)}',
-                  levelValue: st.riskLevel.severity,
-                  onTap: () => onTapStation(st),
-                ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _CriticalChip extends StatelessWidget {
-  const _CriticalChip({
-    required this.label,
-    required this.levelValue,
-    this.onTap,
-  });
-
-  final String label;
-  final int levelValue;
-  final VoidCallback? onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final lv = AlertLevel.fromValue(levelValue.clamp(4, 5));
-    final chip = Container(
-      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
-      decoration: BoxDecoration(
-        color: lv.color,
-        borderRadius: BorderRadius.circular(10),
-      ),
-      child: Text(
-        label,
-        style: TextStyle(
-          color: lv.onSolidColor,
-          fontSize: 11.5,
-          fontWeight: FontWeight.w800,
         ),
       ),
     );
-    if (onTap == null) return chip;
-    return InkWell(
-      borderRadius: BorderRadius.circular(10),
-      onTap: onTap,
-      child: chip,
-    );
   }
 }
 
-class _PinnedBadge extends StatelessWidget {
-  const _PinnedBadge({required this.label});
+class _CompactPinnedStationTile extends StatelessWidget {
+  const _CompactPinnedStationTile({
+    required this.station,
+    required this.strings,
+    required this.onTap,
+    required this.onUnpin,
+  });
 
-  final String label;
+  final Station station;
+  final AppStrings strings;
+  final VoidCallback onTap;
+  final VoidCallback onUnpin;
 
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
-      decoration: BoxDecoration(
-        color: cs.primaryContainer,
-        borderRadius: BorderRadius.circular(6),
+    final isStale = station.isStale();
+    final level = isStale ? RiskLevel.unknown : station.riskLevel;
+    final rem = station.remainingToBank;
+    return Card(
+      key: Key('pinned_station_tile_${station.code}'),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: BorderSide(color: cs.primary.withValues(alpha: 0.45), width: 1.2),
       ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(Icons.push_pin, size: 11, color: cs.onPrimaryContainer),
-          const SizedBox(width: 3),
-          Text(
-            label,
-            style: TextStyle(
-              fontSize: 10,
-              fontWeight: FontWeight.w800,
-              color: cs.onPrimaryContainer,
-            ),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 8, 6, 8),
+          child: Row(
+            children: [
+              Icon(Icons.water_outlined, size: 18, color: cs.primary),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      strings.stationFullName(station),
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w800,
+                        fontSize: 13.5,
+                      ),
+                    ),
+                    Text(
+                      rem != null
+                          ? strings.remainingToBankText(rem)
+                          : (station.displayLevel != null
+                              ? '${station.displayLevel!.toStringAsFixed(2)} ${strings.get('unit_m')}'
+                              : '—'),
+                      style: TextStyle(fontSize: 11.5, color: cs.onSurfaceVariant),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 6),
+              RiskBadge(level: level, compact: true, strings: strings),
+              IconButton(
+                tooltip: strings.get('unpin_card_tooltip'),
+                constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
+                padding: EdgeInsets.zero,
+                onPressed: onUnpin,
+                icon: Icon(Icons.push_pin, size: 18, color: cs.primary),
+              ),
+            ],
           ),
-        ],
+        ),
       ),
     );
   }
 }
 
-/// กราฟแท่งพยากรณ์ฝนรายชั่วโมงสไตล์แอป Weather บน iOS (แท่งตั้ง มุมมน เลื่อนซ้าย-ขวา แตะดูค่าทีละชั่วโมง)
+/// กราฟแท่งพยากรณ์ฝนรายชั่วโมงสไตล์แอป Weather บน iOS
+/// - ห้ามซ่อนการ์ดเงียบ ๆ เมื่อ `hourlyNext24h` ว่าง (#4)
+/// - แสดงป้ายแคชล่าสุดพร้อมเวลาหากเป็น `isCachedFallback`
+/// - แสดงแถวโอกาสฝนตก (%) ครบทุกชั่วโมง (LL-007)
 class _RainForecastCard extends StatefulWidget {
   const _RainForecastCard({
     required this.amphoes,
@@ -588,12 +585,22 @@ class _RainForecastCardState extends State<_RainForecastCard> {
     return dark ? const Color(0xFF334155) : const Color(0xFFCBD5E1);
   }
 
-  /// สีข้อความ/ไอคอนบนพื้นกราฟฝน ผ่านเกณฑ์คอนทราสต์ WCAG AA >= 4.5:1 ทั้ง Light และ Dark Mode
   Color _rainTextColor(double mm, Brightness brightness) {
     final dark = brightness == Brightness.dark;
     if (mm >= 20) return dark ? const Color(0xFFFF6B6B) : const Color(0xFFB91C1C);
     if (mm >= 10) return dark ? const Color(0xFFFB923C) : const Color(0xFFC2410C);
     return dark ? const Color(0xFF60A5FA) : const Color(0xFF0369A1);
+  }
+
+  String _formatFetchedAtShort(String? iso) {
+    if (iso == null || iso.isEmpty) return '';
+    final parsed = DateTime.tryParse(iso);
+    if (parsed != null) return widget.strings.formatTime(parsed);
+    if (iso.contains('T')) {
+      final t = iso.split('T')[1];
+      return t.length >= 5 ? t.substring(0, 5) : t;
+    }
+    return iso;
   }
 
   @override
@@ -603,7 +610,6 @@ class _RainForecastCardState extends State<_RainForecastCard> {
     final isDark = brightness == Brightness.dark;
     final points = widget.selected.hourlyNext24h;
     final rawMax = points.fold<double>(0.0, (prev, e) => math.max(prev, e.mm));
-    // สเกลแกนตั้งสะอาดแบบแอป Weather (ขั้นต่ำ 5 มม. เพื่อให้ฝนเบาไม่ดูล้นจอ)
     final double scaleMax = rawMax <= 5
         ? 5.0
         : rawMax <= 10
@@ -625,7 +631,10 @@ class _RainForecastCardState extends State<_RainForecastCard> {
         ? Colors.white.withValues(alpha: 0.14)
         : const Color(0xFF94A3B8).withValues(alpha: 0.35);
 
+    final cachedAtStr = _formatFetchedAtShort(widget.selected.weatherFetchedAt);
+
     return Card(
+      key: const Key('rain_forecast_card'),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -659,6 +668,39 @@ class _RainForecastCardState extends State<_RainForecastCard> {
                           '${widget.strings.get('unit_mm')}',
                           style: Theme.of(context).textTheme.bodySmall,
                         ),
+                        if (widget.selected.weatherIsCachedFallback) ...[
+                          const SizedBox(height: 4),
+                          Container(
+                            key: const Key('rain_cached_fallback_badge'),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 7,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: isDark
+                                  ? const Color(0xFF422006)
+                                  : const Color(0xFFFFF7ED),
+                              borderRadius: BorderRadius.circular(6),
+                              border: Border.all(
+                                color: isDark
+                                    ? const Color(0xFFFBBF24)
+                                    : const Color(0xFFF59E0B),
+                              ),
+                            ),
+                            child: Text(
+                              cachedAtStr.isNotEmpty
+                                  ? '${widget.strings.get('rain_cached_fallback_badge')} ($cachedAtStr)'
+                                  : widget.strings.get('rain_cached_fallback_badge'),
+                              style: TextStyle(
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w700,
+                                color: isDark
+                                    ? const Color(0xFFFDE68A)
+                                    : const Color(0xFFB45309),
+                              ),
+                            ),
+                          ),
+                        ],
                       ],
                     ),
                   ),
@@ -693,378 +735,433 @@ class _RainForecastCardState extends State<_RainForecastCard> {
                 ),
               ),
             const SizedBox(height: 6),
-            // แถบแสดงค่าของชั่วโมงที่แตะเลือก (ใช้ Wrap รองรับโหมดตัวอักษรใหญ่และจอแคบ 375pt โดยไม่ล้น)
-            if (focusPt != null)
+            if (points.isEmpty)
               Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 12),
+                padding: const EdgeInsets.fromLTRB(12, 2, 12, 12),
                 child: Container(
+                  key: const Key('rain_forecast_empty_notice'),
                   width: double.infinity,
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                  padding: const EdgeInsets.all(12),
                   decoration: BoxDecoration(
                     color: chartBg,
-                    borderRadius: BorderRadius.circular(10),
+                    borderRadius: BorderRadius.circular(12),
                     border: Border.all(color: chartBorder),
                   ),
-                  child: Wrap(
-                    spacing: 8,
-                    runSpacing: 4,
-                    crossAxisAlignment: WrapCrossAlignment.center,
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Icon(
-                        Icons.umbrella_outlined,
-                        size: 16,
-                        color: _rainTextColor(focusPt.mm, brightness),
+                        Icons.cloud_off_outlined,
+                        size: 18,
+                        color: cs.onSurfaceVariant,
                       ),
-                      Text(
-                        widget.strings.formatHourLabel(focusPt.hourMinute),
-                        style: TextStyle(
-                          fontWeight: FontWeight.w800,
-                          fontSize: 13,
-                          color: cs.onSurface,
-                        ),
-                      ),
-                      Text(
-                        '${focusPt.mm.toStringAsFixed(1)} ${widget.strings.get('unit_mm')}',
-                        style: TextStyle(
-                          fontWeight: FontWeight.w800,
-                          fontSize: 13.5,
-                          color: _rainTextColor(focusPt.mm, brightness),
-                        ),
-                      ),
-                      Text(
-                        '${widget.strings.get('rain_prob_label')} ${focusPt.probPct}%',
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                          color: cs.onSurfaceVariant,
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          widget.strings.get('rain_forecast_unavailable'),
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: cs.onSurfaceVariant,
+                            height: 1.35,
+                          ),
                         ),
                       ),
                     ],
                   ),
                 ),
-              ),
-            const SizedBox(height: 8),
-            // กราฟแท่งแนวตั้งแบบแอป Weather ของ iOS — แสดงครบทั้งปริมาณฝน (มม.) และโอกาสฝนตก (%) ทุกชั่วโมง
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  MediaQuery(
-                    data: MediaQuery.of(context).copyWith(
-                      textScaler: MediaQuery.textScalerOf(context).clamp(
-                        minScaleFactor: 0.9,
-                        maxScaleFactor: 1.15,
-                      ),
+              )
+            else ...[
+              if (focusPt != null)
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  child: Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 7,
                     ),
-                    child: Container(
-                      height: 214,
-                      padding: const EdgeInsets.fromLTRB(8, 10, 8, 8),
-                      decoration: BoxDecoration(
-                        color: chartBg,
-                        borderRadius: BorderRadius.circular(14),
-                        border: Border.all(color: chartBorder),
+                    decoration: BoxDecoration(
+                      color: chartBg,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: chartBorder),
+                    ),
+                    child: Wrap(
+                      spacing: 8,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Icon(
+                          Icons.umbrella_outlined,
+                          size: 16,
+                          color: _rainTextColor(focusPt.mm, brightness),
+                        ),
+                        Text(
+                          widget.strings.formatHourLabel(focusPt.hourMinute),
+                          style: TextStyle(
+                            fontWeight: FontWeight.w800,
+                            fontSize: 13,
+                            color: cs.onSurface,
+                          ),
+                        ),
+                        Text(
+                          '${focusPt.mm.toStringAsFixed(1)} ${widget.strings.get('unit_mm')}',
+                          style: TextStyle(
+                            fontWeight: FontWeight.w800,
+                            fontSize: 13.5,
+                            color: _rainTextColor(focusPt.mm, brightness),
+                          ),
+                        ),
+                        Text(
+                          '${widget.strings.get('rain_prob_label')} ${focusPt.probPct}%',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: cs.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              const SizedBox(height: 8),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    MediaQuery(
+                      data: MediaQuery.of(context).copyWith(
+                        textScaler: MediaQuery.textScalerOf(context).clamp(
+                          minScaleFactor: 0.9,
+                          maxScaleFactor: 1.15,
+                        ),
                       ),
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          // แกน Y (มม.) + ป้ายแถวเวลาและโอกาสฝนตก (%)
-                          SizedBox(
-                            width: 44,
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.end,
-                              children: [
-                                Expanded(
-                                  child: Padding(
-                                    padding: const EdgeInsets.only(top: 18, bottom: 4),
+                      child: Container(
+                        height: 214,
+                        padding: const EdgeInsets.fromLTRB(8, 10, 8, 8),
+                        decoration: BoxDecoration(
+                          color: chartBg,
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(color: chartBorder),
+                        ),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            SizedBox(
+                              width: 44,
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.end,
+                                children: [
+                                  Expanded(
+                                    child: Padding(
+                                      padding: const EdgeInsets.only(
+                                        top: 18,
+                                        bottom: 4,
+                                      ),
+                                      child: Column(
+                                        mainAxisAlignment:
+                                            MainAxisAlignment.spaceBetween,
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.end,
+                                        children: [
+                                          FittedBox(
+                                            fit: BoxFit.scaleDown,
+                                            child: Text(
+                                              scaleMax.toStringAsFixed(0),
+                                              maxLines: 1,
+                                              softWrap: false,
+                                              style: TextStyle(
+                                                fontSize: 10,
+                                                fontWeight: FontWeight.w700,
+                                                color: cs.onSurfaceVariant,
+                                              ),
+                                            ),
+                                          ),
+                                          FittedBox(
+                                            fit: BoxFit.scaleDown,
+                                            child: Text(
+                                              (scaleMax / 2).toStringAsFixed(
+                                                scaleMax >= 10 ? 0 : 1,
+                                              ),
+                                              maxLines: 1,
+                                              softWrap: false,
+                                              style: TextStyle(
+                                                fontSize: 10,
+                                                fontWeight: FontWeight.w600,
+                                                color: cs.onSurfaceVariant,
+                                              ),
+                                            ),
+                                          ),
+                                          FittedBox(
+                                            fit: BoxFit.scaleDown,
+                                            child: Text(
+                                              '0 ${widget.strings.get('unit_mm')}',
+                                              maxLines: 1,
+                                              softWrap: false,
+                                              style: TextStyle(
+                                                fontSize: 9.5,
+                                                fontWeight: FontWeight.w600,
+                                                color: cs.onSurfaceVariant,
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                  SizedBox(
+                                    height: 18,
+                                    child: Align(
+                                      alignment: Alignment.centerRight,
+                                      child: FittedBox(
+                                        fit: BoxFit.scaleDown,
+                                        child: Text(
+                                          '%',
+                                          style: TextStyle(
+                                            fontSize: 9.5,
+                                            fontWeight: FontWeight.w700,
+                                            color: isDark
+                                                ? const Color(0xFF7DD3FC)
+                                                : const Color(0xFF0369A1),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                  SizedBox(
+                                    height: 18,
+                                    child: Align(
+                                      alignment: Alignment.centerRight,
+                                      child: FittedBox(
+                                        fit: BoxFit.scaleDown,
+                                        child: Text(
+                                          widget.strings.lang == 'th'
+                                              ? 'น.'
+                                              : 'hr',
+                                          style: TextStyle(
+                                            fontSize: 9.5,
+                                            fontWeight: FontWeight.w600,
+                                            color: cs.onSurfaceVariant,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Stack(
+                                children: [
+                                  Positioned.fill(
+                                    top: 20,
+                                    bottom: 40,
                                     child: Column(
-                                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                      crossAxisAlignment: CrossAxisAlignment.end,
+                                      mainAxisAlignment:
+                                          MainAxisAlignment.spaceBetween,
                                       children: [
-                                        FittedBox(
-                                          fit: BoxFit.scaleDown,
-                                          child: Text(
-                                            scaleMax.toStringAsFixed(0),
-                                            maxLines: 1,
-                                            softWrap: false,
-                                            style: TextStyle(
-                                              fontSize: 10,
-                                              fontWeight: FontWeight.w700,
-                                              color: cs.onSurfaceVariant,
-                                            ),
-                                          ),
-                                        ),
-                                        FittedBox(
-                                          fit: BoxFit.scaleDown,
-                                          child: Text(
-                                            (scaleMax / 2)
-                                                .toStringAsFixed(scaleMax >= 10 ? 0 : 1),
-                                            maxLines: 1,
-                                            softWrap: false,
-                                            style: TextStyle(
-                                              fontSize: 10,
-                                              fontWeight: FontWeight.w600,
-                                              color: cs.onSurfaceVariant,
-                                            ),
-                                          ),
-                                        ),
-                                        FittedBox(
-                                          fit: BoxFit.scaleDown,
-                                          child: Text(
-                                            '0 ${widget.strings.get('unit_mm')}',
-                                            maxLines: 1,
-                                            softWrap: false,
-                                            style: TextStyle(
-                                              fontSize: 9.5,
-                                              fontWeight: FontWeight.w600,
-                                              color: cs.onSurfaceVariant,
-                                            ),
-                                          ),
-                                        ),
+                                        for (var i = 0; i < 3; i++)
+                                          Container(height: 1, color: gridColor),
                                       ],
                                     ),
                                   ),
-                                ),
-                                SizedBox(
-                                  height: 18,
-                                  child: Align(
-                                    alignment: Alignment.centerRight,
-                                    child: FittedBox(
-                                      fit: BoxFit.scaleDown,
-                                      child: Text(
-                                        '%',
-                                        style: TextStyle(
-                                          fontSize: 9.5,
-                                          fontWeight: FontWeight.w700,
-                                          color: isDark
+                                  ListView.builder(
+                                    scrollDirection: Axis.horizontal,
+                                    itemCount: points.length,
+                                    itemBuilder: (context, idx) {
+                                      final pt = points[idx];
+                                      final ratio =
+                                          (pt.mm / scaleMax).clamp(0.0, 1.0);
+                                      final isSelected = idx == focusIdx;
+                                      final barColor =
+                                          _barColor(pt.mm, brightness);
+                                      final valTextColor =
+                                          _rainTextColor(pt.mm, brightness);
+                                      final probTextColor = pt.probPct >= 50
+                                          ? (isDark
                                               ? const Color(0xFF7DD3FC)
-                                              : const Color(0xFF0369A1),
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                                SizedBox(
-                                  height: 18,
-                                  child: Align(
-                                    alignment: Alignment.centerRight,
-                                    child: FittedBox(
-                                      fit: BoxFit.scaleDown,
-                                      child: Text(
-                                        widget.strings.lang == 'th' ? 'น.' : 'hr',
-                                        style: TextStyle(
-                                          fontSize: 9.5,
-                                          fontWeight: FontWeight.w600,
-                                          color: cs.onSurfaceVariant,
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          const SizedBox(width: 6),
-                          // พื้นที่แท่งกราฟเลื่อนซ้าย-ขวาได้ 24 ชั่วโมง
-                          Expanded(
-                            child: Stack(
-                              children: [
-                                // เส้นกริดแนวนอน 3 ระดับ
-                                Positioned.fill(
-                                  top: 20,
-                                  bottom: 40,
-                                  child: Column(
-                                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                    children: [
-                                      for (var i = 0; i < 3; i++)
-                                        Container(height: 1, color: gridColor),
-                                    ],
-                                  ),
-                                ),
-                                ListView.builder(
-                                  scrollDirection: Axis.horizontal,
-                                  itemCount: points.length,
-                                  itemBuilder: (context, idx) {
-                                    final pt = points[idx];
-                                    final ratio = (pt.mm / scaleMax).clamp(0.0, 1.0);
-                                    final isSelected = idx == focusIdx;
-                                    final barColor = _barColor(pt.mm, brightness);
-                                    final valTextColor =
-                                        _rainTextColor(pt.mm, brightness);
-                                    final probTextColor = pt.probPct >= 50
-                                        ? (isDark
-                                            ? const Color(0xFF7DD3FC)
-                                            : const Color(0xFF0369A1))
-                                        : cs.onSurfaceVariant;
-                                    const maxBarHeight = 104.0;
-                                    final barHeight = pt.mm > 0
-                                        ? math.max(8.0, maxBarHeight * ratio)
-                                        : 3.0;
+                                              : const Color(0xFF0369A1))
+                                          : cs.onSurfaceVariant;
+                                      const maxBarHeight = 104.0;
+                                      final barHeight = pt.mm > 0
+                                          ? math.max(8.0, maxBarHeight * ratio)
+                                          : 3.0;
 
-                                    return GestureDetector(
-                                      behavior: HitTestBehavior.opaque,
-                                      onTap: () =>
-                                          setState(() => _selectedBarIndex = idx),
-                                      child: Container(
-                                        width: 42,
-                                        margin: const EdgeInsets.symmetric(
-                                          horizontal: 2,
+                                      return GestureDetector(
+                                        behavior: HitTestBehavior.opaque,
+                                        onTap: () => setState(
+                                          () => _selectedBarIndex = idx,
                                         ),
-                                        decoration: isSelected
-                                            ? BoxDecoration(
-                                                color: cs.primary.withValues(
-                                                  alpha: isDark ? 0.16 : 0.09,
-                                                ),
-                                                borderRadius:
-                                                    BorderRadius.circular(8),
-                                              )
-                                            : null,
-                                        child: Column(
-                                          mainAxisAlignment: MainAxisAlignment.end,
-                                          children: [
-                                            // แถวที่ 1: ปริมาณฝน (มม.) บนยอดแท่ง
-                                            SizedBox(
-                                              height: 18,
-                                              child: Center(
-                                                child: FittedBox(
-                                                  fit: BoxFit.scaleDown,
-                                                  child: Text(
-                                                    pt.mm >= 0.1
-                                                        ? pt.mm.toStringAsFixed(
-                                                            pt.mm >= 10 ? 0 : 1,
-                                                          )
-                                                        : '0',
-                                                    maxLines: 1,
-                                                    style: TextStyle(
-                                                      fontSize: 9.5,
-                                                      fontWeight: isSelected
-                                                          ? FontWeight.w800
-                                                          : FontWeight.w600,
-                                                      color: pt.mm >= 0.1
-                                                          ? valTextColor
-                                                          : cs.onSurfaceVariant
-                                                              .withValues(alpha: 0.65),
-                                                    ),
+                                        child: Container(
+                                          width: 42,
+                                          margin: const EdgeInsets.symmetric(
+                                            horizontal: 2,
+                                          ),
+                                          decoration: isSelected
+                                              ? BoxDecoration(
+                                                  color: cs.primary.withValues(
+                                                    alpha: isDark ? 0.16 : 0.09,
                                                   ),
-                                                ),
-                                              ),
-                                            ),
-                                            // แถวที่ 2: แท่งกราฟแนวตั้ง
-                                            Expanded(
-                                              child: Align(
-                                                alignment: Alignment.bottomCenter,
-                                                child: AnimatedContainer(
-                                                  duration: const Duration(
-                                                    milliseconds: 220,
-                                                  ),
-                                                  width: isSelected ? 18 : 14,
-                                                  height: barHeight,
-                                                  decoration: BoxDecoration(
-                                                    borderRadius:
-                                                        const BorderRadius.vertical(
-                                                      top: Radius.circular(6),
-                                                      bottom: Radius.circular(2),
-                                                    ),
-                                                    gradient: pt.mm > 0
-                                                        ? LinearGradient(
-                                                            begin:
-                                                                Alignment.topCenter,
-                                                            end: Alignment
-                                                                .bottomCenter,
-                                                            colors: [
-                                                              barColor,
-                                                              barColor.withValues(
-                                                                alpha: 0.72,
-                                                              ),
-                                                            ],
-                                                          )
-                                                        : null,
-                                                    color:
-                                                        pt.mm > 0 ? null : barColor,
-                                                    border: isSelected
-                                                        ? Border.all(
-                                                            color: cs.onSurface
+                                                  borderRadius:
+                                                      BorderRadius.circular(8),
+                                                )
+                                              : null,
+                                          child: Column(
+                                            mainAxisAlignment:
+                                                MainAxisAlignment.end,
+                                            children: [
+                                              SizedBox(
+                                                height: 18,
+                                                child: Center(
+                                                  child: FittedBox(
+                                                    fit: BoxFit.scaleDown,
+                                                    child: Text(
+                                                      pt.mm >= 0.1
+                                                          ? pt.mm.toStringAsFixed(
+                                                              pt.mm >= 10
+                                                                  ? 0
+                                                                  : 1,
+                                                            )
+                                                          : '0',
+                                                      maxLines: 1,
+                                                      style: TextStyle(
+                                                        fontSize: 9.5,
+                                                        fontWeight: isSelected
+                                                            ? FontWeight.w800
+                                                            : FontWeight.w600,
+                                                        color: pt.mm >= 0.1
+                                                            ? valTextColor
+                                                            : cs.onSurfaceVariant
                                                                 .withValues(
-                                                                  alpha: 0.55,
+                                                                  alpha: 0.65,
                                                                 ),
-                                                            width: 1.2,
-                                                          )
-                                                        : null,
-                                                  ),
-                                                ),
-                                              ),
-                                            ),
-                                            const SizedBox(height: 4),
-                                            // แถวที่ 3: โอกาสฝนตก (%) แสดงครบทุกชั่วโมง (0%–100%)
-                                            SizedBox(
-                                              height: 18,
-                                              child: Center(
-                                                child: FittedBox(
-                                                  fit: BoxFit.scaleDown,
-                                                  child: Text(
-                                                    '${pt.probPct}%',
-                                                    maxLines: 1,
-                                                    style: TextStyle(
-                                                      fontSize: 9.5,
-                                                      fontWeight: pt.probPct >= 50 ||
-                                                              isSelected
-                                                          ? FontWeight.w800
-                                                          : FontWeight.w600,
-                                                      color: probTextColor,
+                                                      ),
                                                     ),
                                                   ),
                                                 ),
                                               ),
-                                            ),
-                                            // แถวที่ 4: ชั่วโมง (เวลาไทย UTC+7)
-                                            SizedBox(
-                                              height: 18,
-                                              child: Center(
-                                                child: FittedBox(
-                                                  fit: BoxFit.scaleDown,
-                                                  child: Text(
-                                                    pt.hourMinute.length >= 2
-                                                        ? pt.hourMinute
-                                                            .substring(0, 2)
-                                                        : pt.hourMinute,
-                                                    maxLines: 1,
-                                                    style: TextStyle(
-                                                      fontSize: 10.5,
-                                                      fontWeight: isSelected
-                                                          ? FontWeight.w800
-                                                          : FontWeight.w600,
-                                                      color: isSelected
-                                                          ? cs.primary
-                                                          : cs.onSurfaceVariant,
+                                              Expanded(
+                                                child: Align(
+                                                  alignment:
+                                                      Alignment.bottomCenter,
+                                                  child: AnimatedContainer(
+                                                    duration: const Duration(
+                                                      milliseconds: 220,
+                                                    ),
+                                                    width: isSelected ? 18 : 14,
+                                                    height: barHeight,
+                                                    decoration: BoxDecoration(
+                                                      borderRadius:
+                                                          const BorderRadius.vertical(
+                                                        top: Radius.circular(6),
+                                                        bottom:
+                                                            Radius.circular(2),
+                                                      ),
+                                                      gradient: pt.mm > 0
+                                                          ? LinearGradient(
+                                                              begin: Alignment
+                                                                  .topCenter,
+                                                              end: Alignment
+                                                                  .bottomCenter,
+                                                              colors: [
+                                                                barColor,
+                                                                barColor
+                                                                    .withValues(
+                                                                  alpha: 0.72,
+                                                                ),
+                                                              ],
+                                                            )
+                                                          : null,
+                                                      color: pt.mm > 0
+                                                          ? null
+                                                          : barColor,
+                                                      border: isSelected
+                                                          ? Border.all(
+                                                              color: cs.onSurface
+                                                                  .withValues(
+                                                                    alpha: 0.55,
+                                                                  ),
+                                                              width: 1.2,
+                                                            )
+                                                          : null,
                                                     ),
                                                   ),
                                                 ),
                                               ),
-                                            ),
-                                          ],
+                                              const SizedBox(height: 4),
+                                              SizedBox(
+                                                height: 18,
+                                                child: Center(
+                                                  child: FittedBox(
+                                                    fit: BoxFit.scaleDown,
+                                                    child: Text(
+                                                      '${pt.probPct}%',
+                                                      maxLines: 1,
+                                                      style: TextStyle(
+                                                        fontSize: 9.5,
+                                                        fontWeight:
+                                                            pt.probPct >= 50 ||
+                                                                    isSelected
+                                                                ? FontWeight
+                                                                    .w800
+                                                                : FontWeight
+                                                                    .w600,
+                                                        color: probTextColor,
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ),
+                                              ),
+                                              SizedBox(
+                                                height: 18,
+                                                child: Center(
+                                                  child: FittedBox(
+                                                    fit: BoxFit.scaleDown,
+                                                    child: Text(
+                                                      pt.hourMinute.length >= 2
+                                                          ? pt.hourMinute
+                                                              .substring(0, 2)
+                                                          : pt.hourMinute,
+                                                      maxLines: 1,
+                                                      style: TextStyle(
+                                                        fontSize: 10.5,
+                                                        fontWeight: isSelected
+                                                            ? FontWeight.w800
+                                                            : FontWeight.w600,
+                                                        color: isSelected
+                                                            ? cs.primary
+                                                            : cs.onSurfaceVariant,
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ),
+                                              ),
+                                            ],
+                                          ),
                                         ),
-                                      ),
-                                    );
-                                  },
-                                ),
-                              ],
+                                      );
+                                    },
+                                  ),
+                                ],
+                              ),
                             ),
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
                     ),
-                  ),
-                  const SizedBox(height: 5),
-                  Text(
-                    widget.strings.get('rain_chart_axis_legend'),
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                          fontSize: 11,
-                          color: cs.onSurfaceVariant,
-                        ),
-                  ),
-                ],
+                    const SizedBox(height: 5),
+                    Text(
+                      widget.strings.get('rain_chart_axis_legend'),
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                            fontSize: 11,
+                            color: cs.onSurfaceVariant,
+                          ),
+                    ),
+                  ],
+                ),
               ),
-            ),
+            ],
           ],
         ],
       ),
@@ -1072,13 +1169,17 @@ class _RainForecastCardState extends State<_RainForecastCard> {
   }
 }
 
-/// การ์ดสถานการณ์รายอำเภอ — เน้นเตือนชัดเจนว่าพื้นที่หมู่บ้านไหน ตำบลไหนเสี่ยง/ต้องเฝ้าระวัง
-class _AmphoeStatusCard extends StatefulWidget {
+/// การ์ดสถานการณ์รายอำเภอ (#11):
+/// - หาก amphoe.level == 1 (ปกติ): ไม่แสดงรายชื่อหมู่บ้าน/ตำบลบนการ์ด ให้สะอาดกระชับ + คำใบ้แตะดูทุกตำบลและหมู่บ้าน
+/// - หาก amphoe.level >= 2: แสดงจุดเฝ้าระวังสำคัญย่อ ๆ + คำใบ้แตะดูทั้งหมด
+/// - แตะที่การ์ด → เปิด AmphoeDetailScreen แสดงครบทุกตำบลและทุกหมู่บ้าน
+class _AmphoeStatusCard extends StatelessWidget {
   const _AmphoeStatusCard({
     required this.amphoe,
     required this.provider,
     required this.strings,
     required this.pinned,
+    required this.onTap,
     required this.onTogglePin,
   });
 
@@ -1086,325 +1187,30 @@ class _AmphoeStatusCard extends StatefulWidget {
   final AlertProvider provider;
   final AppStrings strings;
   final bool pinned;
-  final VoidCallback onTogglePin;
-
-  @override
-  State<_AmphoeStatusCard> createState() => _AmphoeStatusCardState();
-}
-
-class _AmphoeStatusCardState extends State<_AmphoeStatusCard> {
-  bool _showAllVillages = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final lv = AlertLevel.fromValue(widget.amphoe.level);
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final cs = Theme.of(context).colorScheme;
-    final villages = widget.provider.watchVillagesForAmphoe(
-      widget.amphoe.amphoeTh,
-      limit: 10,
-    );
-    final shownVillages = _showAllVillages ? villages : villages.take(4).toList();
-
-    final areaBoxBg = lv.value >= 3
-        ? lv.colorFor(Theme.of(context).brightness).withValues(alpha: isDark ? 0.16 : 0.08)
-        : (isDark ? const Color(0xFF172536) : const Color(0xFFF8FAFC));
-    final areaBoxBorder = lv.value >= 3
-        ? lv.colorFor(Theme.of(context).brightness).withValues(alpha: 0.45)
-        : cs.outlineVariant;
-
-    return Card(
-      key: Key('amphoe_card_${widget.amphoe.amphoeTh}'),
-      shape: widget.pinned
-          ? RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(12),
-              side: BorderSide(
-                color: cs.primary.withValues(alpha: 0.6),
-                width: 1.5,
-              ),
-            )
-          : null,
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: [
-                Expanded(
-                  child: Wrap(
-                    spacing: 6,
-                    runSpacing: 4,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      Text(
-                        widget.strings.amphoePrefixed(widget.amphoe.amphoeTh),
-                        style: const TextStyle(
-                          fontWeight: FontWeight.w800,
-                          fontSize: 15,
-                        ),
-                      ),
-                      if (widget.pinned)
-                        _PinnedBadge(
-                          label: widget.strings.get('pinned_badge_label'),
-                        ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 6),
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 3,
-                  ),
-                  decoration: BoxDecoration(
-                    color: lv.color,
-                    borderRadius: BorderRadius.circular(20),
-                  ),
-                  child: Text(
-                    widget.strings.alertLevelLabel(lv.value),
-                    style: TextStyle(
-                      color: lv.onSolidColor,
-                      fontWeight: FontWeight.w700,
-                      fontSize: 11.5,
-                    ),
-                  ),
-                ),
-                IconButton(
-                  key: Key('pin_amphoe_${widget.amphoe.amphoeTh}'),
-                  tooltip: widget.strings.get(
-                    widget.pinned ? 'unpin_card_tooltip' : 'pin_card_tooltip',
-                  ),
-                  constraints: const BoxConstraints(
-                    minWidth: 44,
-                    minHeight: 44,
-                  ),
-                  padding: EdgeInsets.zero,
-                  onPressed: widget.onTogglePin,
-                  icon: Icon(
-                    widget.pinned ? Icons.push_pin : Icons.push_pin_outlined,
-                    size: 20,
-                    color: widget.pinned ? cs.primary : cs.onSurfaceVariant,
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 6),
-            Text(
-              '${widget.strings.get('rain_24h_label')} ${widget.amphoe.rain24hMaxMm.toStringAsFixed(1)} ${widget.strings.get('unit_mm')} · '
-              '${widget.strings.get('forecast_24h_label')} ${widget.amphoe.forecast24hMm.toStringAsFixed(1)} ${widget.strings.get('unit_mm')}',
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
-            if (widget.amphoe.alertBasis == 'rain_dam_early_warning' ||
-                widget.amphoe.floodMechanism != 'monitoring') ...[
-              const SizedBox(height: 4),
-              Wrap(
-                spacing: 6,
-                runSpacing: 4,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  if (widget.amphoe.alertBasis == 'rain_dam_early_warning')
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                      decoration: BoxDecoration(
-                        color: lv.color.withValues(alpha: 0.14),
-                        borderRadius: BorderRadius.circular(6),
-                        border: Border.all(color: lv.color.withValues(alpha: 0.45)),
-                      ),
-                      child: Text(
-                        widget.strings.get('early_warning_rain_dam_badge'),
-                        style: TextStyle(
-                          fontSize: 10.5,
-                          fontWeight: FontWeight.w800,
-                          color: lv.colorFor(Theme.of(context).brightness),
-                        ),
-                      ),
-                    ),
-                  if (widget.amphoe.floodMechanism != 'monitoring')
-                    Text(
-                      widget.strings.mechanismLabel(widget.amphoe.floodMechanism),
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w700,
-                        color: lv.colorFor(Theme.of(context).brightness),
-                      ),
-                    ),
-                ],
-              ),
-            ],
-            const SizedBox(height: 4),
-            Text(
-              widget.strings.alertLevelAction(lv.value),
-              style: const TextStyle(fontSize: 12.5),
-            ),
-            if (shownVillages.isNotEmpty) ...[
-              const SizedBox(height: 8),
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
-                decoration: BoxDecoration(
-                  color: areaBoxBg,
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: areaBoxBorder),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Icon(
-                          Icons.place_outlined,
-                          size: 15,
-                          color: lv.value >= 3
-                              ? lv.colorFor(Theme.of(context).brightness)
-                              : cs.primary,
-                        ),
-                        const SizedBox(width: 5),
-                        Expanded(
-                          child: Text(
-                            widget.strings.get('watch_areas_header'),
-                            style: TextStyle(
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.w800,
-                              color: cs.onSurface,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 5),
-                    for (final entry in shownVillages)
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 3),
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Container(
-                              width: 7,
-                              height: 7,
-                              margin: const EdgeInsets.only(top: 5, right: 6),
-                              decoration: BoxDecoration(
-                                color: AlertLevel.fromValue(entry.eval.level)
-                                    .colorFor(Theme.of(context).brightness),
-                                shape: BoxShape.circle,
-                              ),
-                            ),
-                            Expanded(
-                              child: Wrap(
-                                spacing: 6,
-                                runSpacing: 2,
-                                crossAxisAlignment: WrapCrossAlignment.center,
-                                children: [
-                                  Text(
-                                    '${widget.strings.villageName(entry.village.moo, entry.village.nameTh, entry.village.nameEn)} '
-                                    '(${widget.strings.tumbonName(entry.village.tumbonTh, widget.provider.tumbonEnOf(entry.village.amphoeTh, entry.village.tumbonTh))})',
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w600,
-                                      color: cs.onSurface,
-                                    ),
-                                  ),
-                                  if (entry.eval.marginMeters != null)
-                                    Text(
-                                      widget.strings.elevationMarginText(
-                                        entry.eval.marginMeters!,
-                                      ),
-                                      style: TextStyle(
-                                        fontSize: 11,
-                                        fontWeight: FontWeight.w700,
-                                        color: AlertLevel.fromValue(entry.eval.level)
-                                            .colorFor(Theme.of(context).brightness),
-                                      ),
-                                    ),
-                                ],
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    if (villages.length > 4)
-                      Align(
-                        alignment: Alignment.centerRight,
-                        child: TextButton(
-                          style: TextButton.styleFrom(
-                            visualDensity: VisualDensity.compact,
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 6,
-                              vertical: 0,
-                            ),
-                          ),
-                          onPressed: () => setState(
-                            () => _showAllVillages = !_showAllVillages,
-                          ),
-                          child: Text(
-                            _showAllVillages
-                                ? widget.strings.get('watch_areas_show_less')
-                                : '${widget.strings.get('watch_areas_show_more')} (${villages.length})',
-                            style: const TextStyle(fontSize: 11.5),
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-            ],
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-/// แถวสถานีวัดระดับน้ำ — เน้นแสดง "ระยะเหลือถึงตลิ่ง" เป็นตัวเลขหลัก + ป้ายความถี่อัปเดตจริง + ปุ่มปักหมุด
-class _StationRowCard extends StatelessWidget {
-  const _StationRowCard({
-    required this.station,
-    required this.strings,
-    required this.pinned,
-    required this.onTogglePin,
-    required this.onTap,
-  });
-
-  final Station station;
-  final AppStrings strings;
-  final bool pinned;
-  final VoidCallback onTogglePin;
   final VoidCallback onTap;
+  final VoidCallback onTogglePin;
 
   @override
   Widget build(BuildContext context) {
+    final lv = AlertLevel.fromValue(amphoe.level);
     final brightness = Theme.of(context).brightness;
     final isDark = brightness == Brightness.dark;
     final cs = Theme.of(context).colorScheme;
-    final isStale = station.isStale();
-    final level = isStale ? RiskLevel.unknown : station.riskLevel;
-    final displayColor = level.colorFor(brightness);
-    final remaining = station.remainingToBank;
-    final cadenceMin = station.effectiveUpdateIntervalMinutes;
-    final cadenceColor = cadenceMin <= 10
-        ? (isDark ? const Color(0xFF38BDF8) : const Color(0xFF0369A1))
-        : cs.onSurfaceVariant;
 
-    final Color marginColor;
-    if (isStale) {
-      marginColor = cs.onSurfaceVariant;
-    } else if (remaining != null) {
-      if (remaining <= 0) {
-        marginColor = isDark ? const Color(0xFFFF6B6B) : const Color(0xFFB71C1C);
-      } else if (remaining <= 1.0) {
-        marginColor = isDark ? const Color(0xFFFFB74D) : const Color(0xFFEF6C00);
-      } else if (remaining <= 2.5) {
-        marginColor = isDark ? const Color(0xFFFDE047) : const Color(0xFFB45309);
-      } else {
-        marginColor = isDark ? const Color(0xFF66BB6A) : const Color(0xFF2E7D32);
-      }
-    } else {
-      marginColor = displayColor;
-    }
+    // เฉพาะระดับ >= 2 เท่านั้นที่แสดงจุดเฝ้าระวังย่อ ๆ บนการ์ด
+    final shownVillages = amphoe.level >= 2
+        ? provider.watchVillagesForAmphoe(amphoe.amphoeTh, limit: 4)
+        : const <({VillagePoint village, ElevationFloodResult eval})>[];
+
+    final areaBoxBg = lv.value >= 3
+        ? lv.colorFor(brightness).withValues(alpha: isDark ? 0.16 : 0.08)
+        : (isDark ? const Color(0xFF172536) : const Color(0xFFF8FAFC));
+    final areaBoxBorder = lv.value >= 3
+        ? lv.colorFor(brightness).withValues(alpha: 0.45)
+        : cs.outlineVariant;
 
     return Card(
-      key: Key('station_card_${station.code}'),
+      key: Key('amphoe_card_${amphoe.amphoeTh}'),
       shape: pinned
           ? RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(12),
@@ -1418,42 +1224,54 @@ class _StationRowCard extends StatelessWidget {
         borderRadius: BorderRadius.circular(12),
         onTap: onTap,
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(12, 8, 8, 11),
+          padding: const EdgeInsets.all(12),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              // แถวหัวการ์ด: ไอคอนแนวโน้ม + ชื่อสถานี + ป้ายปักหมุด + ปุ่มปักหมุด 44×44pt
               Row(
                 crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
-                  CircleAvatar(
-                    radius: 18,
-                    backgroundColor: displayColor.withValues(alpha: 0.16),
-                    child: Icon(station.trend.icon, color: displayColor, size: 20),
-                  ),
-                  const SizedBox(width: 10),
                   Expanded(
                     child: Wrap(
                       spacing: 6,
-                      runSpacing: 3,
+                      runSpacing: 4,
                       crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
                         Text(
-                          strings.stationFullName(station),
+                          strings.amphoePrefixed(amphoe.amphoeTh),
                           style: const TextStyle(
                             fontWeight: FontWeight.w800,
-                            fontSize: 14,
+                            fontSize: 15,
                           ),
                         ),
                         if (pinned)
-                          _PinnedBadge(
+                          PinnedBadge(
                             label: strings.get('pinned_badge_label'),
                           ),
                       ],
                     ),
                   ),
+                  const SizedBox(width: 6),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 3,
+                    ),
+                    decoration: BoxDecoration(
+                      color: lv.color,
+                      borderRadius: BorderRadius.circular(20),
+                    ),
+                    child: Text(
+                      strings.alertLevelLabel(lv.value),
+                      style: TextStyle(
+                        color: lv.onSolidColor,
+                        fontWeight: FontWeight.w700,
+                        fontSize: 11.5,
+                      ),
+                    ),
+                  ),
                   IconButton(
-                    key: Key('pin_station_${station.code}'),
+                    key: Key('pin_amphoe_${amphoe.amphoeTh}'),
                     tooltip: strings.get(
                       pinned ? 'unpin_card_tooltip' : 'pin_card_tooltip',
                     ),
@@ -1471,147 +1289,163 @@ class _StationRowCard extends StatelessWidget {
                   ),
                 ],
               ),
-              const SizedBox(height: 4),
-              // แถวรายละเอียด + ระยะเหลือถึงตลิ่งด้านขวา
-              Padding(
-                padding: const EdgeInsets.only(right: 4),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.center,
+              const SizedBox(height: 6),
+              Text(
+                '${strings.get('rain_24h_label')} ${amphoe.rain24hMaxMm.toStringAsFixed(1)} ${strings.get('unit_mm')} · '
+                '${strings.get('forecast_24h_label')} ${amphoe.forecast24hMm.toStringAsFixed(1)} ${strings.get('unit_mm')}',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+              if (amphoe.alertBasis == 'rain_dam_early_warning' ||
+                  amphoe.floodMechanism != 'monitoring') ...[
+                const SizedBox(height: 4),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
+                    if (amphoe.alertBasis == 'rain_dam_early_warning')
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 7,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: lv.color.withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(6),
+                          border: Border.all(
+                            color: lv.color.withValues(alpha: 0.45),
+                          ),
+                        ),
+                        child: Text(
+                          strings.get('early_warning_rain_dam_badge'),
+                          style: TextStyle(
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w800,
+                            color: lv.colorFor(brightness),
+                          ),
+                        ),
+                      ),
+                    if (amphoe.floodMechanism != 'monitoring')
+                      Text(
+                        strings.mechanismLabel(amphoe.floodMechanism),
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w700,
+                          color: lv.colorFor(brightness),
+                        ),
+                      ),
+                  ],
+                ),
+              ],
+              const SizedBox(height: 4),
+              Text(
+                strings.alertLevelAction(lv.value),
+                style: const TextStyle(fontSize: 12.5),
+              ),
+              if (shownVillages.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+                  decoration: BoxDecoration(
+                    color: areaBoxBg,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: areaBoxBorder),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
                         children: [
-                          Text(
-                            strings.stationLocation(station),
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: cs.onSurfaceVariant,
+                          Icon(
+                            Icons.place_outlined,
+                            size: 15,
+                            color: lv.value >= 3
+                                ? lv.colorFor(brightness)
+                                : cs.primary,
+                          ),
+                          const SizedBox(width: 5),
+                          Expanded(
+                            child: Text(
+                              strings.get('watch_areas_header'),
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w800,
+                                color: cs.onSurface,
+                              ),
                             ),
                           ),
-                          const SizedBox(height: 3),
-                          Wrap(
-                            spacing: 6,
-                            runSpacing: 3,
-                            crossAxisAlignment: WrapCrossAlignment.center,
+                        ],
+                      ),
+                      const SizedBox(height: 5),
+                      for (final entry in shownVillages)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 3),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              if (station.displayLevel != null)
-                                Text(
-                                  '${strings.get('latest_water_level')} ${station.displayLevel!.toStringAsFixed(2)} ${strings.get('unit_m')}'
-                                  '${station.hasBank && station.bankLevel != null ? ' / ${strings.get('bank_label')} ${station.bankLevel!.toStringAsFixed(2)}' : ''}',
-                                  style: TextStyle(
-                                    fontSize: 11.5,
-                                    fontWeight: FontWeight.w600,
-                                    color: cs.onSurface,
-                                  ),
-                                ),
                               Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 6,
-                                  vertical: 1.5,
-                                ),
+                                width: 7,
+                                height: 7,
+                                margin: const EdgeInsets.only(top: 5, right: 6),
                                 decoration: BoxDecoration(
-                                  color: cadenceColor.withValues(alpha: 0.12),
-                                  borderRadius: BorderRadius.circular(6),
+                                  color: AlertLevel.fromValue(entry.eval.level)
+                                      .colorFor(brightness),
+                                  shape: BoxShape.circle,
                                 ),
-                                child: Text(
-                                  strings.updateCadenceLabel(cadenceMin),
-                                  style: TextStyle(
-                                    fontSize: 10,
-                                    fontWeight: FontWeight.w700,
-                                    color: cadenceColor,
-                                  ),
+                              ),
+                              Expanded(
+                                child: Wrap(
+                                  spacing: 6,
+                                  runSpacing: 2,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  children: [
+                                    Text(
+                                      '${strings.villageName(entry.village.moo, entry.village.nameTh, entry.village.nameEn)} '
+                                      '(${strings.tumbonName(entry.village.tumbonTh, provider.tumbonEnOf(entry.village.amphoeTh, entry.village.tumbonTh))})',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w600,
+                                        color: cs.onSurface,
+                                      ),
+                                    ),
+                                    if (entry.eval.marginMeters != null)
+                                      Text(
+                                        strings.elevationMarginText(
+                                          entry.eval.marginMeters!,
+                                        ),
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w700,
+                                          color: AlertLevel.fromValue(
+                                            entry.eval.level,
+                                          ).colorFor(brightness),
+                                        ),
+                                      ),
+                                  ],
                                 ),
                               ),
                             ],
                           ),
-                          if (station.datetime != null) ...[
-                            const SizedBox(height: 2),
-                            Text(
-                              '${station.datetime} (${strings.get('updated_tz')})',
-                              style: TextStyle(
-                                fontSize: 10.5,
-                                color: cs.onSurfaceVariant,
-                              ),
-                            ),
-                          ],
-                        ],
+                        ),
+                    ],
+                  ),
+                ),
+              ],
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      strings.get('tap_view_all_villages_hint'),
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                        color: cs.primary,
                       ),
                     ),
-                    const SizedBox(width: 10),
-                    // ด้านขวา: เน้นแสดง "ระยะเหลือถึงตลิ่ง" เป็นตัวเลขหลักชัดเจน
-                    Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      crossAxisAlignment: CrossAxisAlignment.end,
-                      children: [
-                        if (isStale)
-                          Container(
-                            margin: const EdgeInsets.only(bottom: 3),
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 6,
-                              vertical: 2,
-                            ),
-                            decoration: BoxDecoration(
-                              color: isDark
-                                  ? const Color(0xFF422006)
-                                  : const Color(0xFFFFF7ED),
-                              borderRadius: BorderRadius.circular(6),
-                              border: Border.all(
-                                color: isDark
-                                    ? const Color(0xFFFBBF24)
-                                    : const Color(0xFFF59E0B),
-                              ),
-                            ),
-                            child: Text(
-                              strings.get('stale_station_badge'),
-                              style: TextStyle(
-                                fontSize: 9.5,
-                                fontWeight: FontWeight.w700,
-                                color: isDark
-                                    ? const Color(0xFFFDE68A)
-                                    : const Color(0xFFB45309),
-                              ),
-                            ),
-                          ),
-                        if (remaining != null) ...[
-                          Text(
-                            remaining >= 0
-                                ? strings.get('below_bank_short')
-                                : strings.get('over_bank_short'),
-                            style: TextStyle(
-                              fontSize: 10.5,
-                              fontWeight: FontWeight.w700,
-                              color: marginColor,
-                            ),
-                          ),
-                          Text(
-                            remaining >= 0
-                                ? '${remaining.toStringAsFixed(2)} ${strings.get('unit_m')}'
-                                : '+${remaining.abs().toStringAsFixed(2)} ${strings.get('unit_m')}',
-                            style: TextStyle(
-                              fontSize: 18,
-                              fontWeight: FontWeight.w900,
-                              color: marginColor,
-                            ),
-                          ),
-                        ] else ...[
-                          Text(
-                            station.displayLevel != null
-                                ? '${station.displayLevel!.toStringAsFixed(2)} ${strings.get('unit_m')}'
-                                : '—',
-                            style: TextStyle(
-                              fontSize: 16,
-                              fontWeight: FontWeight.w800,
-                              color: displayColor,
-                            ),
-                          ),
-                        ],
-                        const SizedBox(height: 3),
-                        RiskBadge(level: level, compact: true, strings: strings),
-                      ],
-                    ),
-                  ],
-                ),
+                  ),
+                ],
               ),
             ],
           ),

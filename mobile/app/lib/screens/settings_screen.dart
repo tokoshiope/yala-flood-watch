@@ -69,6 +69,7 @@ class SettingsScreen extends StatelessWidget {
           _SectionTitle(strings.get('language_section')),
           DropdownButtonFormField<String>(
             initialValue: settings.languageCode,
+            isExpanded: true,
             decoration: const InputDecoration(
               labelText: 'ภาษา / Language / 语言 / Bahasa',
               prefixIcon: Icon(Icons.language),
@@ -83,6 +84,48 @@ class SettingsScreen extends StatelessWidget {
                 provider.updateSettings(settings.copyWith(languageCode: value));
               }
             },
+          ),
+          const SizedBox(height: 18),
+
+          _SectionTitle(strings.get('theme_section')),
+          SizedBox(
+            width: double.infinity,
+            child: SegmentedButton<String>(
+              key: const Key('theme_mode_selector'),
+              showSelectedIcon: false,
+              segments: [
+                ButtonSegment<String>(
+                  value: 'system',
+                  icon: const Icon(Icons.brightness_auto_outlined, size: 17),
+                  label: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(strings.get('theme_system'), maxLines: 1),
+                  ),
+                ),
+                ButtonSegment<String>(
+                  value: 'light',
+                  icon: const Icon(Icons.light_mode_outlined, size: 17),
+                  label: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(strings.get('theme_light'), maxLines: 1),
+                  ),
+                ),
+                ButtonSegment<String>(
+                  value: 'dark',
+                  icon: const Icon(Icons.dark_mode_outlined, size: 17),
+                  label: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(strings.get('theme_dark'), maxLines: 1),
+                  ),
+                ),
+              ],
+              selected: <String>{settings.themeMode},
+              onSelectionChanged: (sel) {
+                if (sel.isNotEmpty) {
+                  provider.updateSettings(settings.copyWith(themeMode: sel.first));
+                }
+              },
+            ),
           ),
           const SizedBox(height: 20),
 
@@ -137,6 +180,7 @@ class SettingsScreen extends StatelessWidget {
           _SectionTitle(strings.get('area_section')),
           DropdownButtonFormField<String?>(
             initialValue: settings.selectedAmphoeTh,
+            isExpanded: true,
             decoration: InputDecoration(
               labelText: strings.get('amphoe_dropdown_label'),
               prefixIcon: const Icon(Icons.location_city),
@@ -163,6 +207,7 @@ class SettingsScreen extends StatelessWidget {
           const SizedBox(height: 12),
           DropdownButtonFormField<String?>(
             initialValue: settings.selectedTumbonTh,
+            isExpanded: true,
             decoration: InputDecoration(
               labelText: strings.get('tumbon_dropdown_label'),
               prefixIcon: const Icon(Icons.map_outlined),
@@ -196,6 +241,7 @@ class SettingsScreen extends StatelessWidget {
           _SectionTitle(strings.get('threshold_section')),
           DropdownButtonFormField<int>(
             initialValue: settings.warningLevel.clamp(2, 4),
+            isExpanded: true,
             decoration: InputDecoration(
               labelText: strings.get('warn_level_label'),
               prefixIcon: const Icon(Icons.warning_amber),
@@ -222,6 +268,7 @@ class SettingsScreen extends StatelessWidget {
           const SizedBox(height: 12),
           DropdownButtonFormField<int>(
             initialValue: settings.dangerLevel.clamp(3, 5),
+            isExpanded: true,
             decoration: InputDecoration(
               labelText: strings.get('danger_level_label'),
               prefixIcon: const Icon(Icons.dangerous_outlined),
@@ -312,6 +359,7 @@ class SettingsScreen extends StatelessWidget {
           const SizedBox(height: 12),
           DropdownButtonFormField<int>(
             initialValue: settings.refreshMinutes,
+            isExpanded: true,
             decoration: InputDecoration(
               labelText: strings.get('refresh_interval_label'),
               prefixIcon: const Icon(Icons.update),

@@ -9,9 +9,10 @@ import 'package:yala_flood_app/config/app_config.dart';
 ///
 /// รูปแบบที่รองรับ:
 ///   yalaflood://station/PAT002   → หน้ารายละเอียดสถานี
-///   yalaflood://alerts           → หน้าแจ้งเตือน
-///   yalaflood://sos              → หน้า SOS
-///   yalaflood://shelters         → หน้าจุดอพยพ
+///   yalaflood://stations         → หน้าสถานีวัดระดับน้ำ
+///   yalaflood://alerts           → หน้าสถานการณ์และแจ้งเตือน
+///   yalaflood://sos              → หน้าฉุกเฉิน (เบอร์โทร)
+///   yalaflood://shelters         → หน้าฉุกเฉิน (ศูนย์พักพิง)
 ///   yalaflood://settings         → หน้าตั้งค่า
 class DeepLinkTarget {
   const DeepLinkTarget(this.route, [this.argument]);
@@ -66,6 +67,8 @@ class DeepLinkService {
     switch (host) {
       case AppConfig.deepLinkHostStation:
         return DeepLinkTarget('/station', argument);
+      case AppConfig.deepLinkHostStations:
+        return const DeepLinkTarget('/stations');
       case AppConfig.deepLinkHostAlerts:
         return const DeepLinkTarget('/alerts');
       case AppConfig.deepLinkHostSos:

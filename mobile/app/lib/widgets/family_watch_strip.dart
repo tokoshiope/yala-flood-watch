@@ -158,6 +158,53 @@ class FamilyWatchStrip extends StatelessWidget {
 
     // 1. First-Time 15-second Onboarding Banner (non-blocking, skippable)
     if (!provider.onboardingDone && places.isEmpty) {
+      final largeScale = MediaQuery.textScalerOf(context).scale(1.0) > 1.15;
+      final titleCol = Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            strings.get('onboarding_banner_title'),
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w800,
+              color: cs.onSurface,
+            ),
+          ),
+          Text(
+            strings.get('onboarding_banner_sub'),
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 11,
+              color: cs.onSurfaceVariant,
+            ),
+          ),
+        ],
+      );
+      final startBtn = FilledButton(
+        style: FilledButton.styleFrom(
+          visualDensity: VisualDensity.compact,
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        ),
+        onPressed: () => showOnboardingSheet(context, provider),
+        child: Text(
+          strings.get('onboarding_start_btn'),
+          style: const TextStyle(fontSize: 11.5),
+        ),
+      );
+      final closeBtn = IconButton(
+        visualDensity: VisualDensity.compact,
+        constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+        padding: EdgeInsets.zero,
+        tooltip: strings.get('onboarding_skip_btn'),
+        onPressed: () => provider.completeOnboarding(
+          languageCode: provider.settings.languageCode,
+        ),
+        icon: const Icon(Icons.close, size: 17),
+      );
       return Container(
         width: double.infinity,
         padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
@@ -169,57 +216,37 @@ class FamilyWatchStrip extends StatelessWidget {
             ),
           ),
         ),
-        child: Row(
-          children: [
-            Icon(Icons.home_rounded, color: cs.primary, size: 22),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Column(
+        child: largeScale
+            ? Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Text(
-                    strings.get('onboarding_banner_title'),
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w800,
-                      color: cs.onSurface,
-                    ),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.only(top: 2),
+                        child: Icon(Icons.home_rounded, color: cs.primary, size: 20),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(child: titleCol),
+                      closeBtn,
+                    ],
                   ),
-                  Text(
-                    strings.get('onboarding_banner_sub'),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 11,
-                      color: cs.onSurfaceVariant,
-                    ),
-                  ),
+                  const SizedBox(height: 6),
+                  Align(alignment: Alignment.centerRight, child: startBtn),
+                ],
+              )
+            : Row(
+                children: [
+                  Icon(Icons.home_rounded, color: cs.primary, size: 22),
+                  const SizedBox(width: 8),
+                  Expanded(child: titleCol),
+                  const SizedBox(width: 6),
+                  startBtn,
+                  closeBtn,
                 ],
               ),
-            ),
-            const SizedBox(width: 6),
-            FilledButton(
-              style: FilledButton.styleFrom(
-                visualDensity: VisualDensity.compact,
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-              ),
-              onPressed: () => showOnboardingSheet(context, provider),
-              child: Text(
-                strings.get('onboarding_start_btn'),
-                style: const TextStyle(fontSize: 11.5),
-              ),
-            ),
-            IconButton(
-              visualDensity: VisualDensity.compact,
-              tooltip: strings.get('onboarding_skip_btn'),
-              onPressed: () => provider.completeOnboarding(
-                languageCode: provider.settings.languageCode,
-              ),
-              icon: const Icon(Icons.close, size: 17),
-            ),
-          ],
-        ),
       );
     }
 

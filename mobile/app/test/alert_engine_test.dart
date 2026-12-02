@@ -577,7 +577,8 @@ void main() {
 
       expect(const AppStrings('th').get('app_title'), 'แจ้งเตือนน้ำท่วมยะลา');
       expect(const AppStrings('th').get('tab_home'), 'แผนที่');
-      expect(const AppStrings('th').get('tab_alerts'), 'ข้อมูล');
+      expect(const AppStrings('th').get('tab_alerts'), 'สถานการณ์');
+      expect(const AppStrings('th').get('tab_stations'), 'สถานีน้ำ');
       expect(AppConfig.lineDdpmUrl, 'https://line.me/R/ti/p/@1784DDPM');
       expect(AppConfig.lineYalaCityUrl, 'https://line.me/R/ti/p/@yalacity');
       expect(AppConfig.fbDdpmUrl, 'https://www.facebook.com/DDPMNews');

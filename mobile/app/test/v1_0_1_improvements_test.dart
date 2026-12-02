@@ -12,8 +12,9 @@ import 'package:yala_flood_app/l10n/app_strings.dart';
 import 'package:yala_flood_app/models/alert_settings.dart';
 import 'package:yala_flood_app/models/station.dart';
 import 'package:yala_flood_app/screens/alerts_screen.dart';
-import 'package:yala_flood_app/screens/shelters_screen.dart';
+import 'package:yala_flood_app/screens/emergency_screen.dart';
 import 'package:yala_flood_app/screens/station_detail_screen.dart';
+import 'package:yala_flood_app/screens/stations_screen.dart';
 import 'package:yala_flood_app/services/local_store.dart';
 import 'package:yala_flood_app/services/thai_water_service.dart';
 import 'package:yala_flood_app/state/alert_provider.dart';
@@ -98,12 +99,14 @@ void main() {
   });
 
   group('v1.0.1 Improvements — Widget Tests', () {
-    testWidgets('SheltersScreen แสดงปุ่มกดโทรพร้อมเบอร์จริงครบ (ไทย & อังกฤษ)', (tester) async {
+    testWidgets('EmergencyScreen (ศูนย์พักพิง) แสดงปุ่มกดโทรพร้อมเบอร์จริงครบ (ไทย & อังกฤษ)', (tester) async {
       final provider = await tester.runAsync(() => _buildLoadedProvider());
       await tester.pumpWidget(
         ChangeNotifierProvider<AlertProvider>.value(
           value: provider!,
-          child: const MaterialApp(home: SheltersScreen()),
+          child: const MaterialApp(
+            home: EmergencyScreen(initialSegment: EmergencySegment.shelters),
+          ),
         ),
       );
       await tester.pumpAndSettle();
@@ -116,7 +119,7 @@ void main() {
       expect(find.text('Call 073-212345'), findsWidgets);
     });
 
-    testWidgets('AlertsScreen แสดงกราฟแท่งฝน iOS Weather, ระยะเหลือถึงตลิ่ง และหมู่บ้าน/ตำบลเฝ้าระวัง', (tester) async {
+    testWidgets('AlertsScreen & StationsScreen แสดงกราฟแท่งฝน iOS Weather, ระยะเหลือถึงตลิ่ง และสถานการณ์รายอำเภอ', (tester) async {
       final provider = await tester.runAsync(() => _buildLoadedProvider());
       await tester.pumpWidget(
         ChangeNotifierProvider<AlertProvider>.value(
@@ -131,29 +134,30 @@ void main() {
       expect(find.textContaining('%'), findsWidgets);
       expect(find.text('แสดงปริมาณฝน (มม.) และโอกาสฝนตก (%) ครบทุกชั่วโมง'), findsOneWidget);
 
-      // 2. รายการสถานีวัดระดับน้ำ เน้นแสดงระยะเหลือถึงตลิ่ง + ความถี่อัปเดตจริง
+      // 2. สถานการณ์รายอำเภอ (8 อำเภอ) — ระดับ 1 สะอาดกระชับพร้อมคำใบ้แตะดูทุกตำบล/หมู่บ้าน
       final listScroll = find.byWidgetPredicate(
         (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
       ).first;
       await tester.scrollUntilVisible(
-        find.text('สถานีวัดระดับน้ำ จ.ยะลา (14 แห่ง)'),
-        250,
+        find.text('สถานการณ์รายอำเภอ (8 อำเภอ)'),
+        300,
         scrollable: listScroll,
       );
-      await tester.drag(listScroll, const Offset(0, -140));
+      await tester.drag(listScroll, const Offset(0, -180));
       await tester.pumpAndSettle();
+      expect(find.text('แตะดูรายละเอียดทุกตำบลและหมู่บ้าน ›'), findsWidgets);
+
+      // 3. หน้าสถานีน้ำ (StationsScreen) เน้นแสดงระยะเหลือถึงตลิ่ง + ความถี่อัปเดตจริง
+      await tester.pumpWidget(
+        ChangeNotifierProvider<AlertProvider>.value(
+          value: provider,
+          child: const MaterialApp(home: StationsScreen()),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('สถานีวัดระดับน้ำ จ.ยะลา (14 แห่ง)'), findsOneWidget);
       expect(find.text('เหลือถึงตลิ่ง'), findsWidgets);
       expect(find.text('อัปเดตทุก 10 นาที'), findsWidgets);
-
-      // 3. สถานการณ์รายอำเภอ ระบุพื้นที่หมู่บ้าน/ตำบลเฝ้าระวังชัดเจน
-      await tester.scrollUntilVisible(
-        find.text('สถานการณ์รายอำเภอ (8 อำเภอ)'),
-        400,
-        scrollable: listScroll,
-      );
-      await tester.drag(listScroll, const Offset(0, -280));
-      await tester.pumpAndSettle();
-      expect(find.text('พื้นที่หมู่บ้าน/ตำบลที่ต้องเฝ้าระวัง'), findsWidgets);
     });
 
     testWidgets('StationDetailScreen เน้นระยะเหลือถึงตลิ่ง + กราฟย้อนหลัง 7 วัน + สลับช่วง 24 ชม./3 วัน/7 วัน + หมู่บ้านรอบสถานี', (tester) async {

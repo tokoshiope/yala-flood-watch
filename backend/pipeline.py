@@ -68,6 +68,9 @@ MAX_STALE_MINUTES = 60
 RAIN_STALE_MINUTES = 90
 DAM_HOURLY_STALE_HOURS = 12
 DAM_DAILY_STALE_HOURS = 48
+WEATHER_REUSE_CACHE_MINUTES = 30
+WEATHER_FALLBACK_MAX_AGE_MINUTES = 360
+RAIN_FALLBACK_MAX_AGE_MINUTES = 180
 YALA_BBOX = (5.5, 7.2, 100.5, 101.9)  # lat_min, lat_max, lon_min, lon_max
 ICT = ZoneInfo("Asia/Bangkok")  # UTC+7
 USER_AGENT = "yala-flood-watch-pipeline/5.0 (+civic-open-data)"
@@ -396,6 +399,8 @@ def normalize_rain(rows: list[dict], now: datetime) -> tuple[list[dict], dict[st
             "avg_rain_24h_mm": round(sum(r24_vals) / len(r24_vals), 2) if r24_vals else 0.0,
             "stale": len(fresh) == 0,
             "latest_observed_at": max((g["observed_at"] for g in active if g["observed_at"]), default=None),
+            "is_cached_fallback": False,
+            "rain_fetched_at": now_ict.isoformat(timespec="seconds"),
         }
     return gauges, amphoe_rain
 
@@ -561,6 +566,8 @@ def fetch_open_meteo_weather(amphoes_reg: dict, now: datetime | None = None) -> 
                 for k in range(len(next_24))
             ],
             "daily_3d": future_daily,
+            "is_cached_fallback": False,
+            "weather_fetched_at": now_ict.isoformat(timespec="seconds"),
         }
     return out
 
@@ -1243,6 +1250,10 @@ def normalize(
                     nearest_rain_name = f"{nearest['name']} ({dist_km:.1f} กม.)"
         if rain_degraded:
             rain_sensor_gap = True
+            if amphoe_rain and amphoe in amphoe_rain:
+                ar = amphoe_rain[amphoe]
+                r1_mm = max(r1_mm, ar.get("max_rain_1h_mm", 0.0))
+                r24_mm = max(r24_mm, ar.get("max_rain_24h_mm", 0.0))
             r24_mm = max(r24_mm, _to_float(wx_amp.get("past_24h_mm")) or 0.0)
         elif amphoe_rain and amphoe in amphoe_rain:
             ar = amphoe_rain[amphoe]
@@ -1461,6 +1472,7 @@ def build_amphoe_summaries(
             "max_prob_24h_pct": 0,
             "hourly_next_24h": [],
             "daily_3d": [],
+            "is_cached_fallback": False,
         }
         rain_raw_info = amphoe_rain.get(amp_name)
         rain_sensor_gap = (
@@ -1477,6 +1489,7 @@ def build_amphoe_summaries(
             "avg_rain_24h_mm": _to_float(wx_info.get("past_24h_mm")) or 0.0,
             "stale": True,
             "latest_observed_at": None,
+            "is_cached_fallback": False,
         }
         effective_r24 = max(
             rain_info.get("max_rain_24h_mm", 0.0),
@@ -1626,12 +1639,12 @@ def build_snapshot(
 
 
 def _strip_volatile_for_hash(obj: Any) -> Any:
-    """Strip runtime-volatile fields (age_minutes, latency_ms) so identical telemetry hashes identically across runs."""
+    """Strip runtime-volatile fields (age_minutes, latency_ms, cache_age_minutes) so identical telemetry hashes identically across runs."""
     if isinstance(obj, dict):
         return {
             k: _strip_volatile_for_hash(v)
             for k, v in obj.items()
-            if k not in ("age_minutes", "latency_ms", "generated_at", "content_hash")
+            if k not in ("age_minutes", "latency_ms", "cache_age_minutes", "generated_at", "content_hash")
         }
     if isinstance(obj, list):
         return [_strip_volatile_for_hash(v) for v in obj]
@@ -1693,15 +1706,214 @@ def _atomic_write(path: Path, text: str) -> None:
     os.replace(tmp, path)
 
 
+def _load_previous_snapshot(prev_snapshot: str | Path | None = None) -> dict | None:
+    """Best-effort load of a prior snapshot for secondary-source carry-forward / 30m weather reuse."""
+    path = Path(prev_snapshot) if prev_snapshot else (OUT_DIR / "latest.json")
+    if not path.exists():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except Exception:
+        return None
+
+
+def _trim_weather_for_now(
+    wx: dict,
+    now_ict: datetime,
+    *,
+    weather_fetched_at: str | None,
+    is_cached_fallback: bool,
+) -> dict | None:
+    """Trim past hours from cached hourly_next_24h and recompute 6h/24h totals from current ICT hour onward."""
+    hourly = wx.get("hourly_next_24h")
+    if not isinstance(hourly, list) or not hourly:
+        return None
+    now_hour_prefix = now_ict.strftime("%Y-%m-%dT%H:00")
+    remaining = [
+        {
+            "time": str(pt["time"]),
+            "mm": round(float(pt.get("mm") or 0.0), 2),
+            "prob": int(pt.get("prob") or 0),
+        }
+        for pt in hourly
+        if isinstance(pt, dict) and str(pt.get("time") or "") >= now_hour_prefix
+    ]
+    if not remaining:
+        return None
+    next_6 = [pt["mm"] for pt in remaining[:6]]
+    next_24 = [pt["mm"] for pt in remaining[:24]]
+    probs_24 = [pt["prob"] for pt in remaining[:24]]
+    trimmed = dict(wx)
+    trimmed["hourly_next_24h"] = remaining
+    trimmed["forecast_6h_mm"] = round(sum(next_6), 2)
+    trimmed["forecast_24h_mm"] = round(sum(next_24), 2)
+    trimmed["max_prob_24h_pct"] = max(probs_24) if probs_24 else 0
+    trimmed["is_cached_fallback"] = is_cached_fallback
+    if weather_fetched_at:
+        trimmed["weather_fetched_at"] = weather_fetched_at
+    return trimmed
+
+
+def _resolve_prev_source_timestamp(
+    prev_snap: dict,
+    source_key: str,
+    item_ts_field: str,
+    item_container_key: str,
+) -> tuple[datetime | None, str | None]:
+    """Return the original fetch timestamp for a secondary source (never resetting the clock across cycles)."""
+    sh = (prev_snap.get("source_health") or {}).get(source_key) or {}
+    raw_ts = sh.get("fetched_at")
+    if not raw_ts:
+        for amp in (prev_snap.get("amphoes") or []):
+            if not isinstance(amp, dict):
+                continue
+            sub = amp.get(item_container_key) or {}
+            if isinstance(sub, dict) and sub.get(item_ts_field):
+                raw_ts = sub[item_ts_field]
+                break
+    if not raw_ts:
+        raw_ts = prev_snap.get("generated_at")
+    dt = _parse_ict_datetime(raw_ts)
+    return dt, (dt.isoformat(timespec="seconds") if dt else None)
+
+
+def _try_reuse_previous_weather(
+    prev_snap: dict | None,
+    amphoes_reg: dict,
+    now_ict: datetime,
+) -> tuple[dict[str, dict] | None, str | None, float | None]:
+    """Reuse previous Open-Meteo weather if status=='ok', age <= 30 min, and all 8 amphoes have future hourly data."""
+    if not prev_snap:
+        return None, None, None
+    sh_wx = (prev_snap.get("source_health") or {}).get("open_meteo_weather") or {}
+    if sh_wx.get("status") != "ok":
+        return None, None, None
+    fetched_dt, fetched_str = _resolve_prev_source_timestamp(
+        prev_snap, "open_meteo_weather", "weather_fetched_at", "weather_forecast"
+    )
+    if fetched_dt is None:
+        return None, None, None
+    age_min = (now_ict - fetched_dt).total_seconds() / 60.0
+    if age_min < -5.0 or age_min > WEATHER_REUSE_CACHE_MINUTES:
+        return None, None, None
+
+    prev_amphoes = {
+        a.get("amphoe"): a
+        for a in (prev_snap.get("amphoes") or [])
+        if isinstance(a, dict) and a.get("amphoe")
+    }
+    reused: dict[str, dict] = {}
+    for amp_name in amphoes_reg.keys():
+        prev_amp = prev_amphoes.get(amp_name)
+        if not prev_amp:
+            return None, None, None
+        wx = prev_amp.get("weather_forecast")
+        if not isinstance(wx, dict) or wx.get("is_cached_fallback") is True:
+            return None, None, None
+        trimmed = _trim_weather_for_now(
+            wx,
+            now_ict,
+            weather_fetched_at=wx.get("weather_fetched_at") or fetched_str,
+            is_cached_fallback=False,
+        )
+        if trimmed is None:
+            return None, None, None
+        reused[amp_name] = trimmed
+    return reused, fetched_str, round(age_min, 1)
+
+
+def _try_carry_forward_weather(
+    prev_snap: dict | None,
+    amphoes_reg: dict,
+    now_ict: datetime,
+) -> tuple[dict[str, dict], str | None, float | None]:
+    """Carry forward Open-Meteo hourly forecast when live fetch fails and original fetch age <= 6 hours."""
+    if not prev_snap:
+        return {}, None, None
+    fetched_dt, fetched_str = _resolve_prev_source_timestamp(
+        prev_snap, "open_meteo_weather", "weather_fetched_at", "weather_forecast"
+    )
+    if fetched_dt is None:
+        return {}, None, None
+    age_min = (now_ict - fetched_dt).total_seconds() / 60.0
+    if age_min < -15.0 or age_min > WEATHER_FALLBACK_MAX_AGE_MINUTES:
+        return {}, None, None
+
+    prev_amphoes = {
+        a.get("amphoe"): a
+        for a in (prev_snap.get("amphoes") or [])
+        if isinstance(a, dict) and a.get("amphoe")
+    }
+    carried: dict[str, dict] = {}
+    for amp_name in amphoes_reg.keys():
+        prev_amp = prev_amphoes.get(amp_name)
+        if not prev_amp:
+            continue
+        wx = prev_amp.get("weather_forecast")
+        if not isinstance(wx, dict):
+            continue
+        trimmed = _trim_weather_for_now(
+            wx,
+            now_ict,
+            weather_fetched_at=wx.get("weather_fetched_at") or fetched_str,
+            is_cached_fallback=True,
+        )
+        if trimmed is not None:
+            carried[amp_name] = trimmed
+    return carried, fetched_str, round(age_min, 1)
+
+
+def _try_carry_forward_rain(
+    prev_snap: dict | None,
+    amphoes_reg: dict,
+    now_ict: datetime,
+) -> tuple[dict[str, dict], str | None, float | None]:
+    """Carry forward ThaiWater per-amphoe rain when live rain_24h fails and original fetch age <= 3 hours."""
+    if not prev_snap:
+        return {}, None, None
+    fetched_dt, fetched_str = _resolve_prev_source_timestamp(
+        prev_snap, "thaiwater_rain_24h", "rain_fetched_at", "rain"
+    )
+    if fetched_dt is None:
+        return {}, None, None
+    age_min = (now_ict - fetched_dt).total_seconds() / 60.0
+    if age_min < -15.0 or age_min > RAIN_FALLBACK_MAX_AGE_MINUTES:
+        return {}, None, None
+
+    carried: dict[str, dict] = {}
+    for amp in (prev_snap.get("amphoes") or []):
+        if not isinstance(amp, dict):
+            continue
+        amp_name = amp.get("amphoe")
+        if amp_name not in amphoes_reg:
+            continue
+        r = amp.get("rain")
+        if not isinstance(r, dict):
+            continue
+        # Require actual prior rain telemetry (not an empty placeholder from an earlier outage)
+        if (r.get("gauge_count") or 0) <= 0 and not r.get("latest_observed_at"):
+            continue
+        rec = dict(r)
+        rec["is_cached_fallback"] = True
+        if fetched_str and not rec.get("rain_fetched_at"):
+            rec["rain_fetched_at"] = fetched_str
+        carried[amp_name] = rec
+    return carried, fetched_str, round(age_min, 1)
+
+
 def run_pipeline(
     sync_mobile_asset: bool = False,
     now: datetime | None = None,
     skip_ok_heartbeat: bool = False,
+    prev_snapshot: str | Path | None = None,
+    force_weather: bool = False,
 ) -> tuple[int, dict | None]:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     now_ict = _ict(now or datetime.now(ICT))
     degraded: list[str] = []
     source_health: dict[str, dict] = {}
+    prev_snap = _load_previous_snapshot(prev_snapshot)
 
     try:
         registry_st, amphoes_reg, contacts, shelters = load_registry()
@@ -1716,7 +1928,7 @@ def run_pipeline(
             "latency_ms": round((time.monotonic() - t0) * 1000),
         }
 
-        # 2. Secondary (High): ThaiWater Real-Time Rain (87 gauges)
+        # 2. Secondary (High): ThaiWater Real-Time Rain (87 gauges) + <=3h carry-forward fallback
         rain_gauges: list[dict] = []
         amphoe_rain: dict[str, dict] = {}
         try:
@@ -1728,11 +1940,27 @@ def run_pipeline(
                 "tier": "A",
                 "count": len(rain_gauges),
                 "amphoes_covered": len(amphoe_rain),
+                "fetched_at": now_ict.isoformat(timespec="seconds"),
                 "latency_ms": round((time.monotonic() - t1) * 1000),
             }
         except Exception as e:
             degraded.append("thaiwater_rain_24h")
-            source_health["thaiwater_rain_24h"] = {"status": "degraded", "tier": "A", "error": str(e)}
+            carried_rain, rain_fetched_at, rain_age_min = _try_carry_forward_rain(
+                prev_snap, amphoes_reg, now_ict
+            )
+            if carried_rain:
+                amphoe_rain = carried_rain
+                source_health["thaiwater_rain_24h"] = {
+                    "status": "degraded",
+                    "tier": "A",
+                    "error": str(e),
+                    "carry_forward": True,
+                    "amphoes_covered": len(carried_rain),
+                    "fetched_at": rain_fetched_at,
+                    "cache_age_minutes": rain_age_min,
+                }
+            else:
+                source_health["thaiwater_rain_24h"] = {"status": "degraded", "tier": "A", "error": str(e)}
 
         # 3. Secondary (High): ThaiWater Analyst Dam (Bang Lang Dam)
         banglang_dam: dict | None = None
@@ -1755,20 +1983,56 @@ def run_pipeline(
             degraded.append("thaiwater_dam")
             source_health["thaiwater_dam"] = {"status": "degraded", "tier": "A", "error": str(e)}
 
-        # 4. Secondary: Open-Meteo Weather Forecast (8 amphoes)
+        # 4. Secondary: Open-Meteo Weather Forecast (8 amphoes) + 30m reuse cache + <=6h carry-forward fallback
         weather_by_amphoe: dict[str, dict] = {}
-        try:
-            t3 = time.monotonic()
-            weather_by_amphoe = fetch_open_meteo_weather(amphoes_reg, now=now_ict)
+        reused_wx: dict[str, dict] | None = None
+        reused_ts: str | None = None
+        reused_age: float | None = None
+        if not force_weather:
+            reused_wx, reused_ts, reused_age = _try_reuse_previous_weather(
+                prev_snap, amphoes_reg, now_ict
+            )
+        if reused_wx is not None:
+            weather_by_amphoe = reused_wx
             source_health["open_meteo_weather"] = {
                 "status": "ok",
                 "tier": "B",
                 "amphoes_covered": len(weather_by_amphoe),
-                "latency_ms": round((time.monotonic() - t3) * 1000),
+                "cached_reuse": True,
+                "fetched_at": reused_ts,
+                "cache_age_minutes": reused_age,
+                "latency_ms": 0,
             }
-        except Exception as e:
-            degraded.append("open_meteo_weather")
-            source_health["open_meteo_weather"] = {"status": "degraded", "tier": "B", "error": str(e)}
+        else:
+            try:
+                t3 = time.monotonic()
+                weather_by_amphoe = fetch_open_meteo_weather(amphoes_reg, now=now_ict)
+                source_health["open_meteo_weather"] = {
+                    "status": "ok",
+                    "tier": "B",
+                    "amphoes_covered": len(weather_by_amphoe),
+                    "cached_reuse": False,
+                    "fetched_at": now_ict.isoformat(timespec="seconds"),
+                    "latency_ms": round((time.monotonic() - t3) * 1000),
+                }
+            except Exception as e:
+                degraded.append("open_meteo_weather")
+                carried_wx, wx_fetched_at, wx_age_min = _try_carry_forward_weather(
+                    prev_snap, amphoes_reg, now_ict
+                )
+                if carried_wx:
+                    weather_by_amphoe = carried_wx
+                    source_health["open_meteo_weather"] = {
+                        "status": "degraded",
+                        "tier": "B",
+                        "error": str(e),
+                        "carry_forward": True,
+                        "amphoes_covered": len(carried_wx),
+                        "fetched_at": wx_fetched_at,
+                        "cache_age_minutes": wx_age_min,
+                    }
+                else:
+                    source_health["open_meteo_weather"] = {"status": "degraded", "tier": "B", "error": str(e)}
 
         # 5. Secondary: Open-Meteo GloFAS v4 Flood Forecast
         glofas_flood: list[dict] = []
@@ -1930,6 +2194,17 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Send post-publish OPS_HEARTBEAT_URL ping using backend/output/manifest.json without re-running pipeline",
     )
+    parser.add_argument(
+        "--prev-snapshot",
+        type=str,
+        default=None,
+        help="Path to previous snapshot JSON for secondary carry-forward / 30m weather cache (defaults to backend/output/latest.json)",
+    )
+    parser.add_argument(
+        "--force-weather",
+        action="store_true",
+        help="Bypass 30-minute Open-Meteo reuse cache and force a fresh live fetch",
+    )
     args = parser.parse_args(argv if argv is not None else [])
     if args.ping_heartbeat:
         manifest_path = OUT_DIR / "manifest.json"
@@ -1947,6 +2222,8 @@ def main(argv: list[str] | None = None) -> int:
     rc, _ = run_pipeline(
         sync_mobile_asset=args.sync_mobile_asset,
         skip_ok_heartbeat=args.skip_ok_heartbeat,
+        prev_snapshot=args.prev_snapshot,
+        force_weather=args.force_weather,
     )
     return rc
 

@@ -12,7 +12,7 @@ import 'package:yala_flood_app/models/alert_settings.dart';
 import 'package:yala_flood_app/models/risk_level.dart';
 import 'package:yala_flood_app/models/station.dart';
 import 'package:yala_flood_app/screens/guide_screen.dart';
-import 'package:yala_flood_app/screens/shelters_screen.dart';
+import 'package:yala_flood_app/screens/emergency_screen.dart';
 import 'package:yala_flood_app/screens/station_detail_screen.dart';
 import 'package:yala_flood_app/services/alert_engine.dart';
 import 'package:yala_flood_app/services/sha256_util.dart';
@@ -421,7 +421,9 @@ void main() {
                   ),
                   child: child!,
                 ),
-                home: const SheltersScreen(),
+                home: const EmergencyScreen(
+                  initialSegment: EmergencySegment.shelters,
+                ),
               ),
             ),
           );

@@ -12,7 +12,6 @@ import 'package:yala_flood_app/models/risk_level.dart';
 import 'package:yala_flood_app/models/saved_place.dart';
 import 'package:yala_flood_app/models/shelter.dart';
 import 'package:yala_flood_app/models/station.dart';
-import 'package:yala_flood_app/screens/shelters_screen.dart' show kYalaShelters;
 import 'package:yala_flood_app/services/alert_engine.dart';
 import 'package:yala_flood_app/services/caching_tile_provider.dart';
 import 'package:yala_flood_app/services/local_store.dart';
@@ -47,6 +46,7 @@ class AlertProvider extends ChangeNotifier {
   AlertSettings _settings = const AlertSettings();
   FloodSnapshot? _snapshot;
   List<AmphoeBoundary> _boundaries = const <AmphoeBoundary>[];
+  ProvinceOffice? _provinceOffice;
   List<SubdistrictBoundary> _subdistricts = const <SubdistrictBoundary>[];
   List<VillagePoint> _villages = const <VillagePoint>[];
   List<VillageZoneBoundary> _villageZones = const <VillageZoneBoundary>[];
@@ -93,6 +93,13 @@ class AlertProvider extends ChangeNotifier {
   AppStrings get strings => AppStrings(_settings.languageCode);
   FloodSnapshot? get snapshot => _snapshot;
   List<AmphoeBoundary> get boundaries => _boundaries;
+  ProvinceOffice get provinceOffice =>
+      _provinceOffice ??
+      const ProvinceOffice(
+        nameTh: 'ศาลากลางจังหวัดยะลา',
+        lat: 6.5413,
+        lon: 101.2803,
+      );
   List<SubdistrictBoundary> get subdistricts => _subdistricts;
   List<VillagePoint> get villages => _villages;
   List<VillageZoneBoundary> get villageZones => _villageZones;
@@ -150,10 +157,10 @@ class AlertProvider extends ChangeNotifier {
   UserPinAssessment assessSavedPlace(SavedPlace place) =>
       evaluateCoordinates(place.lat, place.lng, isGps: place.isGps);
 
-  /// หาศูนย์กลางของอำเภอจากขอบเขต GeoJSON (ใช้ตอนสร้างสถานที่ครอบครัวจากการเลือกอำเภอ)
+  /// หาจุดอ้างอิงของอำเภอจากพิกัดที่ว่าการอำเภอ (fallback ไปยัง centroid ของขอบเขต GeoJSON)
   LatLng amphoeCenter(String amphoeTh) {
     for (final b in _boundaries) {
-      if (b.amphoeTh == amphoeTh) return b.centroid;
+      if (b.amphoeTh == amphoeTh) return b.pinPoint;
     }
     const fallbackCenters = <String, LatLng>{
       'เมืองยะลา': LatLng(6.5415, 101.2812),
@@ -388,6 +395,12 @@ class AlertProvider extends ChangeNotifier {
       _villageZones
           .where((v) => v.amphoeTh == amphoeTh && v.tumbonTh == tumbonTh)
           .toList();
+
+  List<VillageZoneBoundary> villageZonesForAmphoe(String amphoeTh) =>
+      _villageZones.where((v) => v.amphoeTh == amphoeTh).toList();
+
+  List<VillagePoint> villagesForAmphoe(String amphoeTh) =>
+      _villages.where((v) => v.amphoeTh == amphoeTh).toList();
 
   List<ElevationBandZone> elevationZonesOf(String? amphoeTh) => amphoeTh == null
       ? _elevationZones
@@ -907,6 +920,7 @@ class AlertProvider extends ChangeNotifier {
       _snapshotService.loadElevationZones(),
       _snapshotService.loadDemGrid(),
       _snapshotService.loadCachedOrBundledSnapshot(),
+      _snapshotService.loadProvinceOffice(),
     ]);
     _boundaries = results[0] as List<AmphoeBoundary>;
     _subdistricts = results[1] as List<SubdistrictBoundary>;
@@ -915,6 +929,7 @@ class AlertProvider extends ChangeNotifier {
     _elevationZones = results[4] as List<ElevationBandZone>;
     _demGrid = results[5] as DemElevationGrid?;
     _snapshot = results[6] as FloodSnapshot?;
+    _provinceOffice = results[7] as ProvinceOffice?;
     // เติมสถานีจากแคช/Bundled Snapshot ทันทีเพื่อให้แผนที่ขึ้นครบตั้งแต่วินาทีแรกแม้เน็ตช้า
     if (_stations.isEmpty && (_snapshot?.stations.isNotEmpty ?? false)) {
       _stations = _snapshot!.stations;
@@ -953,6 +968,7 @@ class AlertProvider extends ChangeNotifier {
       if (_boundaries.isEmpty) {
         _boundaries = await _snapshotService.loadYalaBoundaries();
       }
+      _provinceOffice ??= await _snapshotService.loadProvinceOffice();
       if (_subdistricts.isEmpty) {
         _subdistricts = await _snapshotService.loadYalaSubdistricts();
       }

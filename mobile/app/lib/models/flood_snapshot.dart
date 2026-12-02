@@ -82,6 +82,10 @@ class AmphoeForecastSummary {
     this.confidence = 'high',
     this.leadTimeHours,
     this.watchAreas = const <WatchAreaInfo>[],
+    this.weatherIsCachedFallback = false,
+    this.weatherFetchedAt,
+    this.rainIsCachedFallback = false,
+    this.rainFetchedAt,
   });
 
   final String amphoeTh;
@@ -103,6 +107,10 @@ class AmphoeForecastSummary {
   final List<HourlyRainPoint> hourlyNext24h;
   final String? leadTimeHours;
   final List<WatchAreaInfo> watchAreas;
+  final bool weatherIsCachedFallback;
+  final String? weatherFetchedAt;
+  final bool rainIsCachedFallback;
+  final String? rainFetchedAt;
 
   factory AmphoeForecastSummary.fromJson(Map<String, dynamic> json) {
     final rain = (json['rain'] as Map?)?.cast<String, dynamic>() ?? const {};
@@ -136,6 +144,10 @@ class AmphoeForecastSummary {
           .whereType<Map<dynamic, dynamic>>()
           .map((e) => WatchAreaInfo.fromJson(e.cast<String, dynamic>()))
           .toList(),
+      weatherIsCachedFallback: wx['is_cached_fallback'] == true,
+      weatherFetchedAt: wx['weather_fetched_at']?.toString(),
+      rainIsCachedFallback: rain['is_cached_fallback'] == true,
+      rainFetchedAt: rain['rain_fetched_at']?.toString(),
     );
   }
 }
@@ -179,6 +191,7 @@ class FloodSnapshot {
     this.sheltersNoticeTh,
     this.stationHistory7dByCode = const <String, List<WaterLevelPoint>>{},
     this.stationTeleIdByCode = const <String, int>{},
+    this.degradedSources = const <String>[],
     this.sourceLabel = 'Bundled 5-Source Snapshot',
   });
 
@@ -193,6 +206,7 @@ class FloodSnapshot {
   final String? sheltersNoticeTh;
   final Map<String, List<WaterLevelPoint>> stationHistory7dByCode;
   final Map<String, int> stationTeleIdByCode;
+  final List<String> degradedSources;
   final String sourceLabel;
 
   DateTime? get generatedAt => DateTime.tryParse(generatedAtIso);
@@ -256,6 +270,7 @@ class FloodSnapshot {
 
     final damJson = json['banglang_dam'];
     final rainSum = (json['rain_gauges_summary'] as Map?)?.cast<String, dynamic>() ?? const {};
+    final rawDegraded = (json['degraded_sources'] as List?) ?? const [];
     return FloodSnapshot(
       formulaVersion: (json['formula_version'] as num?)?.toInt() ?? 2,
       generatedAtIso: json['generated_at']?.toString() ?? '',
@@ -273,9 +288,28 @@ class FloodSnapshot {
       sheltersNoticeTh: json['shelters_notice_th']?.toString(),
       stationHistory7dByCode: histMap,
       stationTeleIdByCode: teleIdMap,
+      degradedSources: rawDegraded
+          .map((e) => e.toString())
+          .where((e) => e.isNotEmpty)
+          .toList(),
       sourceLabel: sourceLabel,
     );
   }
+}
+
+/// พิกัดศาลากลางจังหวัดยะลา (จาก yala_amphoes.geojson)
+class ProvinceOffice {
+  const ProvinceOffice({
+    required this.nameTh,
+    required this.lat,
+    required this.lon,
+  });
+
+  final String nameTh;
+  final double lat;
+  final double lon;
+
+  LatLng get point => LatLng(lat, lon);
 }
 
 /// ขอบเขตภูมิศาสตร์ของแต่ละอำเภอ จ.ยะลา (แปลงจาก yala_amphoes.geojson)
@@ -285,12 +319,19 @@ class AmphoeBoundary {
     required this.amphoeEn,
     required this.rings,
     required this.centroid,
+    this.officePoint,
+    this.officeNameTh,
   });
 
   final String amphoeTh;
   final String amphoeEn;
   final List<List<LatLng>> rings;
   final LatLng centroid;
+  final LatLng? officePoint;
+  final String? officeNameTh;
+
+  /// จุดวางหมุดอำเภอ (ใช้พิกัดที่ว่าการอำเภอก่อนเสมอ หากไม่มีจึง fallback ไปยัง centroid)
+  LatLng get pinPoint => officePoint ?? centroid;
 }
 
 /// ขอบเขตตำบลจริง จ.ยะลา (ครบ 58 ตำบล พร้อมความสูงภูมิประเทศจริง MSL)

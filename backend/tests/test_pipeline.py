@@ -912,3 +912,356 @@ def test_historical_backtest_2567_2568_passes_with_zero_false_alarms():
     assert report["csi"] == 1.0
     assert report["total"] >= 9
 
+
+# ── Part 1: Secondary Source Carry-Forward & 30m Open-Meteo Reuse Cache Tests ──
+
+
+def _make_mock_water_row(now_ict: datetime) -> list[dict]:
+    obs = (now_ict - timedelta(minutes=10)).strftime("%Y-%m-%d %H:%M")
+    prev_obs = (now_ict - timedelta(minutes=70)).strftime("%Y-%m-%d %H:%M")
+    return [
+        {
+            "id": 1001,
+            "station_type": "tele_waterlevel",
+            "waterlevel_datetime": obs,
+            "waterlevel_datetime_previous": prev_obs,
+            "waterlevel_msl": 14.20,
+            "waterlevel_msl_previous": 14.18,
+            "situation_level": 3,
+            "storage_percent": 45.0,
+            "river_name": {"th": "แม่น้ำปัตตานี"},
+            "agency": {"agency_shortname": {"th": "สสน."}},
+            "geocode": {"province_code": "95", "amphoe_name": {"th": "เมืองยะลา"}, "tumbon_name": {"th": "ท่าสาป"}},
+            "station": {
+                "id": 1001,
+                "tele_station_oldcode": "X.40A",
+                "tele_station_name": {"th": "บ้านท่าสาป"},
+                "tele_station_lat": 6.54053,
+                "tele_station_long": 101.24976,
+                "left_bank": 16.50,
+            },
+        }
+    ]
+
+
+def _make_prev_snapshot(fetched_at_ict: datetime, *, weather_status: str = "ok") -> dict:
+    _, amphoes_reg, _, _ = P.load_registry()
+    fetched_iso = fetched_at_ict.isoformat(timespec="seconds")
+    # Build 24 hourly points starting from fetched_at_ict hour
+    base_hour = fetched_at_ict.replace(minute=0, second=0, microsecond=0)
+    hourly = [
+        {
+            "time": (base_hour + timedelta(hours=h)).strftime("%Y-%m-%dT%H:00"),
+            "mm": 2.0,
+            "prob": 60,
+        }
+        for h in range(24)
+    ]
+    amphoes = []
+    for amp_name in amphoes_reg.keys():
+        amphoes.append({
+            "amphoe": amp_name,
+            "rain": {
+                "gauge_count": 5,
+                "fresh_gauge_count": 5,
+                "max_rain_1h_mm": 12.5,
+                "avg_rain_1h_mm": 6.0,
+                "max_rain_24h_mm": 48.0,
+                "avg_rain_24h_mm": 24.0,
+                "stale": False,
+                "latest_observed_at": fetched_at_ict.strftime("%Y-%m-%d %H:%M"),
+                "is_cached_fallback": False,
+                "rain_fetched_at": fetched_iso,
+            },
+            "weather_forecast": {
+                "source": "Open-Meteo (CC BY 4.0)",
+                "past_24h_mm": 10.0,
+                "observed_rain_72h_mm": 25.0,
+                "api_7d_mm": 30.0,
+                "forecast_6h_mm": 12.0,
+                "forecast_24h_mm": 48.0,
+                "forecast_72h_mm": 72.0,
+                "max_prob_24h_pct": 60,
+                "hourly_next_24h": hourly,
+                "daily_3d": [],
+                "is_cached_fallback": False,
+                "weather_fetched_at": fetched_iso,
+            },
+        })
+    return {
+        "schema_version": P.SCHEMA_VERSION,
+        "formula_version": P.FORMULA_VERSION,
+        "generated_at": fetched_iso,
+        "source_health": {
+            "open_meteo_weather": {"status": weather_status, "tier": "B", "amphoes_covered": len(amphoes), "fetched_at": fetched_iso},
+            "thaiwater_rain_24h": {"status": "ok", "tier": "A", "amphoes_covered": len(amphoes), "fetched_at": fetched_iso},
+        },
+        "amphoes": amphoes,
+    }
+
+
+def _patch_secondary_sources(monkeypatch, tmp_path, now_ict, *, fail_weather=False, fail_rain=False, weather_counter=None):
+    monkeypatch.setattr(P, "OUT_DIR", tmp_path)
+    monkeypatch.setattr(P, "fetch_raw", lambda: _make_mock_water_row(now_ict))
+    monkeypatch.setattr(P, "fetch_station_history_7d", lambda stations, now, days=7: {})
+    monkeypatch.setattr(P, "fetch_banglang_dam", lambda: (_ for _ in ()).throw(P.ValidationError("dam mocked off")))
+    monkeypatch.setattr(P, "fetch_glofas_flood", lambda: (_ for _ in ()).throw(P.ValidationError("glofas mocked off")))
+
+    if fail_rain:
+        monkeypatch.setattr(P, "fetch_rain_raw", lambda: (_ for _ in ()).throw(P.ValidationError("rain timeout")))
+    else:
+        monkeypatch.setattr(P, "fetch_rain_raw", lambda: [])
+
+    if fail_weather:
+        monkeypatch.setattr(P, "fetch_open_meteo_weather", lambda reg, now=None: (_ for _ in ()).throw(P.ValidationError("429 rate limit")))
+    else:
+        def _ok_weather(reg, now=None):
+            if weather_counter is not None:
+                weather_counter["calls"] += 1
+            base = now_ict.replace(minute=0, second=0, microsecond=0)
+            return {
+                amp: {
+                    "source": "Open-Meteo (CC BY 4.0)",
+                    "past_24h_mm": 0.0,
+                    "observed_rain_72h_mm": 0.0,
+                    "api_7d_mm": 0.0,
+                    "forecast_6h_mm": 6.0,
+                    "forecast_24h_mm": 24.0,
+                    "forecast_72h_mm": 24.0,
+                    "max_prob_24h_pct": 50,
+                    "hourly_next_24h": [
+                        {"time": (base + timedelta(hours=h)).strftime("%Y-%m-%dT%H:00"), "mm": 1.0, "prob": 50}
+                        for h in range(24)
+                    ],
+                    "daily_3d": [],
+                    "is_cached_fallback": False,
+                    "weather_fetched_at": now_ict.isoformat(timespec="seconds"),
+                }
+                for amp in reg.keys()
+            }
+        monkeypatch.setattr(P, "fetch_open_meteo_weather", _ok_weather)
+
+
+def test_open_meteo_carry_forward_under_6h_trims_past_hours_and_marks_degraded(monkeypatch, tmp_path):
+    now_ict = datetime(2026, 12, 2, 14, 15, tzinfo=P.ICT)
+    prev_fetched = now_ict - timedelta(hours=3)  # 11:15 ICT (3h ago < 6h)
+    prev_path = tmp_path / "prev.json"
+    prev_path.write_text(json.dumps(_make_prev_snapshot(prev_fetched), ensure_ascii=False), encoding="utf-8")
+
+    _patch_secondary_sources(monkeypatch, tmp_path, now_ict, fail_weather=True)
+    rc, snap = P.run_pipeline(now=now_ict, skip_ok_heartbeat=True, prev_snapshot=prev_path)
+    assert rc == 0 and snap is not None
+    assert "open_meteo_weather" in snap["degraded_sources"]
+    assert snap["source_health"]["open_meteo_weather"]["carry_forward"] is True
+
+    # 3 hours elapsed (11:00, 12:00, 13:00 trimmed) -> 21 hours remaining from 14:00 onward
+    for amp in snap["amphoes"]:
+        wx = amp["weather_forecast"]
+        assert wx["is_cached_fallback"] is True
+        assert wx["weather_fetched_at"] == prev_fetched.isoformat(timespec="seconds")
+        assert len(wx["hourly_next_24h"]) == 21
+        assert wx["hourly_next_24h"][0]["time"] == "2026-12-02T14:00"
+        assert wx["forecast_6h_mm"] == 12.0   # 6 * 2.0
+        assert wx["forecast_24h_mm"] == 42.0  # 21 * 2.0
+
+
+def test_open_meteo_carry_forward_over_6h_fails_closed(monkeypatch, tmp_path):
+    now_ict = datetime(2026, 12, 2, 18, 15, tzinfo=P.ICT)
+    prev_fetched = now_ict - timedelta(hours=6, minutes=10)  # > 360 min
+    prev_path = tmp_path / "prev_old.json"
+    prev_path.write_text(json.dumps(_make_prev_snapshot(prev_fetched), ensure_ascii=False), encoding="utf-8")
+
+    _patch_secondary_sources(monkeypatch, tmp_path, now_ict, fail_weather=True)
+    rc, snap = P.run_pipeline(now=now_ict, skip_ok_heartbeat=True, prev_snapshot=prev_path)
+    assert rc == 0 and snap is not None
+    assert "open_meteo_weather" in snap["degraded_sources"]
+    assert not snap["source_health"]["open_meteo_weather"].get("carry_forward")
+    for amp in snap["amphoes"]:
+        wx = amp["weather_forecast"]
+        assert wx["hourly_next_24h"] == []
+        assert wx["is_cached_fallback"] is False
+
+
+def test_thaiwater_rain_carry_forward_under_3h_and_fail_closed_over_3h(monkeypatch, tmp_path):
+    now_ict = datetime(2026, 12, 2, 14, 0, tzinfo=P.ICT)
+
+    # Case A: 2 hours old (<= 180 min) -> carry forward rain with is_cached_fallback=True
+    prev_fresh = tmp_path / "prev_2h.json"
+    prev_fresh.write_text(
+        json.dumps(_make_prev_snapshot(now_ict - timedelta(hours=2)), ensure_ascii=False),
+        encoding="utf-8",
+    )
+    _patch_secondary_sources(monkeypatch, tmp_path, now_ict, fail_rain=True)
+    rc, snap = P.run_pipeline(now=now_ict, skip_ok_heartbeat=True, prev_snapshot=prev_fresh)
+    assert rc == 0 and snap is not None
+    assert "thaiwater_rain_24h" in snap["degraded_sources"]
+    assert snap["source_health"]["thaiwater_rain_24h"]["carry_forward"] is True
+    for amp in snap["amphoes"]:
+        assert amp["rain"]["is_cached_fallback"] is True
+        assert amp["rain"]["max_rain_24h_mm"] == 48.0
+        assert amp["rain"]["max_rain_1h_mm"] == 12.5
+
+    # Case B: 3h10m old (> 180 min) -> fail-closed (no carry forward)
+    prev_old = tmp_path / "prev_4h.json"
+    prev_old.write_text(
+        json.dumps(_make_prev_snapshot(now_ict - timedelta(hours=3, minutes=10)), ensure_ascii=False),
+        encoding="utf-8",
+    )
+    rc2, snap2 = P.run_pipeline(now=now_ict, skip_ok_heartbeat=True, prev_snapshot=prev_old)
+    assert rc2 == 0 and snap2 is not None
+    assert "thaiwater_rain_24h" in snap2["degraded_sources"]
+    assert not snap2["source_health"]["thaiwater_rain_24h"].get("carry_forward")
+    for amp in snap2["amphoes"]:
+        assert amp["rain"]["is_cached_fallback"] is False
+        assert amp["rain"]["gauge_count"] == 0
+
+
+def test_open_meteo_30min_reuse_cache_skips_fetch_unless_forced(monkeypatch, tmp_path):
+    now_ict = datetime(2026, 12, 2, 14, 20, tzinfo=P.ICT)
+    prev_fetched = now_ict - timedelta(minutes=15)  # 15m < 30m
+    prev_path = tmp_path / "prev_15m.json"
+    prev_path.write_text(json.dumps(_make_prev_snapshot(prev_fetched), ensure_ascii=False), encoding="utf-8")
+
+    counter = {"calls": 0}
+    _patch_secondary_sources(monkeypatch, tmp_path, now_ict, fail_weather=False, weather_counter=counter)
+
+    # Default run -> reuses fresh <30m weather without calling Open-Meteo API
+    rc, snap = P.run_pipeline(now=now_ict, skip_ok_heartbeat=True, prev_snapshot=prev_path)
+    assert rc == 0 and snap is not None
+    assert counter["calls"] == 0
+    assert "open_meteo_weather" not in snap["degraded_sources"]
+    assert snap["source_health"]["open_meteo_weather"]["status"] == "ok"
+    assert snap["source_health"]["open_meteo_weather"]["cached_reuse"] is True
+    assert all(a["weather_forecast"]["is_cached_fallback"] is False for a in snap["amphoes"])
+    assert all(len(a["weather_forecast"]["hourly_next_24h"]) > 0 for a in snap["amphoes"])
+
+    # With force_weather=True -> bypasses 30m cache and calls Open-Meteo API
+    rc2, snap2 = P.run_pipeline(
+        now=now_ict, skip_ok_heartbeat=True, prev_snapshot=prev_path, force_weather=True
+    )
+    assert rc2 == 0 and snap2 is not None
+    assert counter["calls"] == 1
+    assert snap2["source_health"]["open_meteo_weather"]["cached_reuse"] is False
+
+
+# ── Part 2: Complete 449/449 Village Zones, 8/8 District Offices & Area Conservation Tests ──
+
+
+def _pt_in_ring(px: float, py: float, ring: list) -> bool:
+    inside = False
+    n = len(ring)
+    j = n - 1
+    for i in range(n):
+        xi, yi = ring[i][0], ring[i][1]
+        xj, yj = ring[j][0], ring[j][1]
+        if ((yi > py) != (yj > py)) and (px < (xj - xi) * (py - yi) / (yj - yi) + xi):
+            inside = not inside
+        j = i
+    return inside
+
+
+def _pt_in_geom(px: float, py: float, geom: dict) -> bool:
+    polys = [geom["coordinates"]] if geom["type"] == "Polygon" else geom["coordinates"]
+    for poly in polys:
+        if _pt_in_ring(px, py, poly[0]):
+            if not any(_pt_in_ring(px, py, hole) for hole in poly[1:]):
+                return True
+    return False
+
+
+def _geom_area(geom: dict) -> float:
+    def ring_area(ring):
+        pts = ring[:-1] if len(ring) > 1 and ring[0] == ring[-1] else ring
+        s = 0.0
+        for i in range(len(pts)):
+            x1, y1 = pts[i]
+            x2, y2 = pts[(i + 1) % len(pts)]
+            s += x1 * y2 - x2 * y1
+        return abs(0.5 * s)
+
+    polys = [geom["coordinates"]] if geom["type"] == "Polygon" else geom["coordinates"]
+    total = 0.0
+    for poly in polys:
+        total += ring_area(poly[0])
+        for hole in poly[1:]:
+            total -= ring_area(hole)
+    return total
+
+
+def test_province_and_8_amphoe_district_offices_strictly_inside_own_polygons():
+    import yaml
+
+    amp_yaml = yaml.safe_load((P.REGISTRY_DIR / "amphoes.yaml").read_text(encoding="utf-8"))
+    amp_geo = json.loads((P.REGISTRY_DIR / "yala_amphoes.geojson").read_text(encoding="utf-8"))
+
+    # Province pin = Yala Provincial Hall (ศาลากลางจังหวัดยะลา)
+    assert amp_yaml["province_office_name_th"] == "ศาลากลางจังหวัดยะลา"
+    assert amp_yaml["province_office_lat"] == 6.5413
+    assert amp_yaml["province_office_lon"] == 101.2803
+    assert amp_geo["province_office"]["lat"] == 6.5413
+    assert amp_geo["province_office"]["lon"] == 101.2803
+
+    features_by_name = {f["properties"]["amphoe_th"]: f for f in amp_geo["features"]}
+    assert len(features_by_name) == 8
+    assert _pt_in_geom(101.2803, 6.5413, features_by_name["เมืองยะลา"]["geometry"])
+
+    for amp_name, meta in amp_yaml["amphoes"].items():
+        feat = features_by_name[amp_name]
+        props = feat["properties"]
+        assert props["office_name_th"] == meta["office_name_th"]
+        assert props["office_lat"] == meta["office_lat"] == meta["lat"]
+        assert props["office_lon"] == meta["office_lon"] == meta["lon"]
+        assert _pt_in_geom(props["office_lon"], props["office_lat"], feat["geometry"]), (
+            f"District office {props['office_name_th']} outside {amp_name} polygon"
+        )
+
+
+def test_all_449_villages_inside_own_tambon_and_1to1_village_zones_with_area_conservation():
+    from collections import defaultdict
+
+    subs = json.loads((P.REGISTRY_DIR / "yala_subdistricts.geojson").read_text(encoding="utf-8"))["features"]
+    sub_map = {(f["properties"]["amphoe_th"], f["properties"]["tumbon_th"]): f for f in subs}
+    vils = json.loads((P.REGISTRY_DIR / "yala_villages.json").read_text(encoding="utf-8"))["villages"]
+    vz_doc = json.loads((P.REGISTRY_DIR / "yala_village_zones.geojson").read_text(encoding="utf-8"))
+    vz_features = vz_doc["features"]
+
+    # Explicit approximate-zone provenance disclaimer
+    assert "โซนประมาณการพื้นที่หมู่บ้าน" in vz_doc.get("source", "")
+    assert "ไม่ใช่แนวเขตหมู่บ้านทางการตามกฎหมาย" in vz_doc.get("source", "")
+
+    # Exact 449/449 1-to-1 match
+    assert len(vils) == 449
+    assert len(vz_features) == 449
+    vil_codes = {v["code"] for v in vils}
+    vz_by_code = {f["properties"]["code"]: f for f in vz_features}
+    assert vil_codes == set(vz_by_code.keys())
+
+    # 449/449 villages strictly inside their own tambon AND inside their own village zone
+    for v in vils:
+        tk = (v["amphoe_th"], v["tumbon_th"])
+        assert tk in sub_map, f"Missing tambon {tk}"
+        assert _pt_in_geom(v["lon"], v["lat"], sub_map[tk]["geometry"]), (
+            f"Village {v['code']} ({v['name_th']}) outside own tambon {tk}"
+        )
+        assert _pt_in_geom(v["lon"], v["lat"], vz_by_code[v["code"]]["geometry"]), (
+            f"Village {v['code']} ({v['name_th']}) outside own village zone"
+        )
+
+    # Area conservation <= 0.1% across all 58 tambons
+    vz_by_tam = defaultdict(list)
+    for f in vz_features:
+        vz_by_tam[(f["properties"]["amphoe_th"], f["properties"]["tumbon_th"])].append(f)
+    assert len(vz_by_tam) == 58
+    for tk, sf in sub_map.items():
+        t_area = _geom_area(sf["geometry"])
+        z_area = sum(_geom_area(f["geometry"]) for f in vz_by_tam[tk])
+        rel_err = abs(z_area - t_area) / t_area
+        assert rel_err <= 0.001, f"Area discrepancy {rel_err:.5%} > 0.1% in {tk}"
+
+    # Registry <-> Mobile asset byte-for-byte sync
+    mobile_geo = P.REPO_ROOT / "mobile" / "app" / "assets" / "geo"
+    for fname in ("yala_amphoes.geojson", "yala_villages.json", "yala_village_zones.geojson"):
+        assert (P.REGISTRY_DIR / fname).read_bytes() == (mobile_geo / fname).read_bytes(), (
+            f"{fname} out of sync between backend/registry/ and mobile/app/assets/geo/"
+        )
+

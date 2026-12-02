@@ -8,7 +8,7 @@ import 'package:yala_flood_app/models/alert.dart';
 import 'package:yala_flood_app/models/flood_snapshot.dart';
 import 'package:yala_flood_app/models/risk_level.dart';
 import 'package:yala_flood_app/models/station.dart';
-import 'package:yala_flood_app/screens/sos_screen.dart';
+import 'package:yala_flood_app/screens/emergency_screen.dart';
 import 'package:yala_flood_app/state/alert_provider.dart';
 import 'package:yala_flood_app/widgets/risk_badge.dart';
 
@@ -187,7 +187,10 @@ class _StationDetailScreenState extends State<StationDetailScreen> {
 
   void _goToEmergency(BuildContext context) {
     Navigator.of(context).push(
-      MaterialPageRoute<void>(builder: (_) => const SosScreen()),
+      MaterialPageRoute<void>(
+        builder: (_) =>
+            const EmergencyScreen(initialSegment: EmergencySegment.contacts),
+      ),
     );
   }
 }

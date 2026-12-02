@@ -12,12 +12,14 @@ class StationMarker extends StatelessWidget {
     required this.station,
     required this.onTap,
     this.selected = false,
+    this.showLabel = true,
     this.strings = const AppStrings('th'),
   });
 
   final Station station;
   final VoidCallback onTap;
   final bool selected;
+  final bool showLabel;
   final AppStrings strings;
 
   @override
@@ -34,6 +36,41 @@ class StationMarker extends StatelessWidget {
     final fgColor = selected
         ? level.onColor
         : (isDark ? Colors.white : const Color(0xFF0F172A));
+
+    final pinDot = Container(
+      width: selected ? 26 : (showLabel ? 22 : 20),
+      height: selected ? 26 : (showLabel ? 22 : 20),
+      decoration: BoxDecoration(
+        color: pinColor,
+        shape: BoxShape.circle,
+        border: Border.all(
+          color: Colors.white,
+          width: selected ? 3 : 2,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: pinColor.withValues(alpha: 0.55),
+            blurRadius: selected ? 10 : 4,
+          ),
+        ],
+      ),
+      child: Icon(
+        level.isAtLeastWarning ? Icons.warning_amber_rounded : Icons.water_drop,
+        size: selected ? 15 : 11,
+        color: Colors.white,
+      ),
+    );
+
+    if (!showLabel) {
+      return GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: Tooltip(
+          message: labelText,
+          child: Center(child: pinDot),
+        ),
+      );
+    }
 
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
@@ -70,31 +107,7 @@ class StationMarker extends StatelessWidget {
           ),
           const SizedBox(height: 2),
           // หมุดสถานี
-          Container(
-            width: selected ? 26 : 22,
-            height: selected ? 26 : 22,
-            decoration: BoxDecoration(
-              color: pinColor,
-              shape: BoxShape.circle,
-              border: Border.all(
-                color: Colors.white,
-                width: selected ? 3 : 2,
-              ),
-              boxShadow: [
-                BoxShadow(
-                  color: pinColor.withValues(alpha: 0.55),
-                  blurRadius: selected ? 10 : 4,
-                ),
-              ],
-            ),
-            child: Icon(
-              level.isAtLeastWarning
-                  ? Icons.warning_amber_rounded
-                  : Icons.water_drop,
-              size: selected ? 15 : 12,
-              color: Colors.white,
-            ),
-          ),
+          pinDot,
         ],
       ),
     );

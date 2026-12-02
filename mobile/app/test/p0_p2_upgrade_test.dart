@@ -15,7 +15,7 @@ import 'package:yala_flood_app/l10n/app_strings.dart';
 import 'package:yala_flood_app/models/flood_snapshot.dart';
 import 'package:yala_flood_app/models/saved_place.dart';
 import 'package:yala_flood_app/models/shelter.dart';
-import 'package:yala_flood_app/screens/shelters_screen.dart';
+import 'package:yala_flood_app/screens/emergency_screen.dart';
 import 'package:yala_flood_app/services/caching_tile_provider.dart';
 import 'package:yala_flood_app/services/local_store.dart';
 import 'package:yala_flood_app/services/notification_service.dart';
@@ -368,7 +368,11 @@ void main() {
                       provider: provider,
                       onFocusPoint: (_, _) {},
                     ),
-                    const Expanded(child: SheltersScreen()),
+                    const Expanded(
+                      child: EmergencyScreen(
+                        initialSegment: EmergencySegment.shelters,
+                      ),
+                    ),
                   ],
                 ),
               ),

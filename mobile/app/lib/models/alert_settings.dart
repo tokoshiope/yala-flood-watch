@@ -1,6 +1,6 @@
 import 'package:yala_flood_app/config/app_config.dart';
 
-/// การตั้งค่าของผู้ใช้ เก็บใน SharedPreferences (รวมภาษา 4 ภาษา: th / en / zh / ms)
+/// การตั้งค่าของผู้ใช้ เก็บใน SharedPreferences (รวมภาษา 4 ภาษา: th / en / zh / ms และโหมดการแสดงผล)
 class AlertSettings {
   const AlertSettings({
     this.selectedAmphoeTh,
@@ -13,6 +13,7 @@ class AlertSettings {
     this.refreshMinutes = 15,
     this.languageCode = 'th',
     this.largeTextMode = false,
+    this.themeMode = 'system',
   });
 
   final String? selectedAmphoeTh;
@@ -24,11 +25,14 @@ class AlertSettings {
   final bool rainScoreEnabled;
   final int refreshMinutes;
 
-  /// รหัสภาษา UI และแผนที่ Google Maps: 'th' | 'en' | 'zh' | 'ms'
+  /// รหัสภาษา UI และแผนที่: 'th' | 'en' | 'zh' | 'ms'
   final String languageCode;
 
   /// โหมดตัวอักษรใหญ่สำหรับผู้สูงอายุ (เสริมจาก iOS Dynamic Type)
   final bool largeTextMode;
+
+  /// โหมดการแสดงผล: 'system' | 'light' | 'dark'
+  final String themeMode;
 
   AlertSettings copyWith({
     String? selectedAmphoeTh,
@@ -43,6 +47,7 @@ class AlertSettings {
     int? refreshMinutes,
     String? languageCode,
     bool? largeTextMode,
+    String? themeMode,
   }) =>
       AlertSettings(
         selectedAmphoeTh:
@@ -57,6 +62,7 @@ class AlertSettings {
         refreshMinutes: refreshMinutes ?? this.refreshMinutes,
         languageCode: languageCode ?? this.languageCode,
         largeTextMode: largeTextMode ?? this.largeTextMode,
+        themeMode: themeMode ?? this.themeMode,
       );
 
   AlertSettings clearAmphoe() => AlertSettings(
@@ -70,6 +76,7 @@ class AlertSettings {
         refreshMinutes: refreshMinutes,
         languageCode: languageCode,
         largeTextMode: largeTextMode,
+        themeMode: themeMode,
       );
 
   Map<String, dynamic> toJson() => {
@@ -83,11 +90,15 @@ class AlertSettings {
         'refreshMinutes': refreshMinutes,
         'languageCode': languageCode,
         'largeTextMode': largeTextMode,
+        'themeMode': themeMode,
       };
 
   factory AlertSettings.fromJson(Map<String, dynamic> json) {
     final lang = json['languageCode']?.toString() ?? 'th';
     final validLang = const {'th', 'en', 'zh', 'ms'}.contains(lang) ? lang : 'th';
+    final rawTheme = json['themeMode']?.toString() ?? 'system';
+    final validTheme =
+        const {'system', 'light', 'dark'}.contains(rawTheme) ? rawTheme : 'system';
     return AlertSettings(
       selectedAmphoeTh: json['selectedAmphoeTh'] as String?,
       selectedTumbonTh: json['selectedTumbonTh'] as String?,
@@ -99,6 +110,7 @@ class AlertSettings {
       refreshMinutes: _intOr(json['refreshMinutes'], 15),
       languageCode: validLang,
       largeTextMode: json['largeTextMode'] as bool? ?? false,
+      themeMode: validTheme,
     );
   }
 

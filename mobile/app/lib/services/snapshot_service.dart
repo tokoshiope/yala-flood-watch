@@ -324,6 +324,16 @@ class SnapshotService {
     }
   }
 
+  /// โหลดพิกัดศาลากลางจังหวัดยะลาจาก yala_amphoes.geojson
+  Future<ProvinceOffice?> loadProvinceOffice() async {
+    try {
+      final raw = await rootBundle.loadString(AppConfig.bundledGeoJsonAsset);
+      return parseProvinceOffice(raw);
+    } on Exception {
+      return null;
+    }
+  }
+
   /// โหลดขอบเขต GeoJSON จริงของทั้ง 58 ตำบล จ.ยะลา พร้อมความสูงภูมิประเทศ (MSL)
   Future<List<SubdistrictBoundary>> loadYalaSubdistricts() async {
     try {
@@ -604,16 +614,39 @@ class SnapshotService {
       }
       if (amphoeTh.isEmpty || rings.isEmpty) continue;
       final centroid = _computeCentroid(rings.first);
+      final officeLat = (props['office_lat'] as num?)?.toDouble();
+      final officeLon = (props['office_lon'] as num?)?.toDouble();
+      final officePoint = (officeLat != null && officeLon != null)
+          ? LatLng(officeLat, officeLon)
+          : null;
+      final officeNameTh = props['office_name_th']?.toString();
       boundaries.add(
         AmphoeBoundary(
           amphoeTh: amphoeTh,
           amphoeEn: amphoeEn,
           rings: rings,
           centroid: centroid,
+          officePoint: officePoint,
+          officeNameTh: officeNameTh,
         ),
       );
     }
     return boundaries;
+  }
+
+  static ProvinceOffice? parseProvinceOffice(String rawJson) {
+    final decoded = jsonDecode(rawJson);
+    if (decoded is! Map<String, dynamic>) return null;
+    final po = decoded['province_office'];
+    if (po is! Map) return null;
+    final lat = (po['lat'] as num?)?.toDouble();
+    final lon = (po['lon'] as num?)?.toDouble();
+    if (lat == null || lon == null) return null;
+    return ProvinceOffice(
+      nameTh: po['name_th']?.toString() ?? 'ศาลากลางจังหวัดยะลา',
+      lat: lat,
+      lon: lon,
+    );
   }
 
   static List<LatLng> _parseRing(dynamic rawRing) {

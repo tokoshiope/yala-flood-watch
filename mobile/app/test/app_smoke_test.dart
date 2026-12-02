@@ -57,32 +57,44 @@ void main() {
     );
     await tester.pump(const Duration(seconds: 1));
 
-    // แถบ 1: หัวบนสุด "แจ้งเตือนน้ำท่วมยะลา" + กรอบเขื่อนบางลาง + ป้ายสถานีชื่อจริง (บ้านปายอยือนิ ไม่ใช่ X.273)
+    // แถบ 1: หัวบนสุด "แจ้งเตือนน้ำท่วมยะลา" + กรอบเขื่อนบางลาง + หมุดศาลากลาง + จุดสถานีกะทัดรัดไม่บังป้ายอำเภอ
     expect(find.text('แจ้งเตือนน้ำท่วมยะลา'), findsOneWidget);
     expect(find.text('เขื่อนบางลาง'), findsWidgets);
-    expect(find.text('บ้านปายอยือนิ'), findsOneWidget);
+    expect(find.byKey(const Key('province_office_marker')), findsOneWidget);
+    expect(find.byKey(const Key('station_marker_X.273')), findsOneWidget);
     expect(find.text('X.273'), findsNothing);
     expect(find.text('แผนที่'), findsOneWidget);
-    expect(find.text('ข้อมูล'), findsWidgets);
+    expect(find.text('สถานการณ์'), findsWidgets);
+    expect(find.text('สถานีน้ำ'), findsOneWidget);
     expect(find.text('ฉุกเฉิน'), findsOneWidget);
-    expect(find.text('ศูนย์พักพิง'), findsWidgets);
     expect(find.text('ตั้งค่า'), findsWidgets);
 
-    // แถบ 2: ข้อมูล (กราฟแท่งพยากรณ์ฝน + 14 สถานีเน้นระยะเหลือถึงตลิ่ง + 8 อำเภอระบุหมู่บ้าน/ตำบล)
-    await tester.tap(find.text('ข้อมูล').last);
+    // แถบ 2: สถานการณ์ (กราฟแท่งพยากรณ์ฝน + 8 อำเภอ)
+    await tester.tap(find.text('สถานการณ์').last);
     await tester.pump(const Duration(milliseconds: 500));
     expect(find.textContaining('พยากรณ์ฝน'), findsWidgets);
     expect(find.textContaining('formula_version'), findsNothing);
 
-    // แถบ 3: ช่องทางฉุกเฉิน คงเฉพาะเบอร์โทร LINE และ Facebook (ไม่มีฟอร์ม SOS)
+    // แถบ 3: สถานีน้ำ (14 สถานีวัดระดับน้ำ แสดงชื่อสถานีจริง เช่น บ้านปายอยือนิ ไม่ใช่ X.273)
+    await tester.tap(find.text('สถานีน้ำ'));
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.text('สถานีวัดระดับน้ำ'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('บ้านปายอยือนิ'),
+      250,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(find.text('บ้านปายอยือนิ'), findsWidgets);
+    expect(find.text('X.273'), findsNothing);
+
+    // แถบ 4: ฉุกเฉิน (ค่าเริ่มต้น เบอร์ฉุกเฉิน + สลับไป ศูนย์พักพิง)
     await tester.tap(find.text('ฉุกเฉิน'));
     await tester.pump(const Duration(milliseconds: 500));
     expect(find.text('LINE @1784DDPM'), findsWidgets);
     expect(find.text('Facebook DDPM'), findsWidgets);
     expect(find.text('ส่งคำขอ SOS พร้อมพิกัดจริง'), findsNothing);
 
-    // แถบ 4: ศูนย์พักพิง แสดงเบอร์โทรในปุ่มโทร และไม่มีป้าย "พิกัดโดยประมาณ"
-    await tester.tap(find.text('ศูนย์พักพิง').last);
+    await tester.tap(find.text('ศูนย์พักพิง'));
     await tester.pump(const Duration(milliseconds: 500));
     expect(find.textContaining('พิกัดโดยประมาณ'), findsNothing);
     expect(find.text('กดโทร 073-212345'), findsWidgets);

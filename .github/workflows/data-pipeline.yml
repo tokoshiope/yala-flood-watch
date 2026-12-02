@@ -23,11 +23,20 @@ jobs:
         run: pip install -r backend/requirements.txt
       - name: Hermetic Unit, Formula v5 & GeoJSON Topology Tests
         run: pytest -q backend/tests
+      - name: Fetch Previous Snapshot from Supabase CDN (fail-open for 30m cache & 6h carry-forward)
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+        run: |
+          mkdir -p backend/output
+          if [ -n "$SUPABASE_URL" ]; then
+            BASE_URL="${SUPABASE_URL%/}/storage/v1/object/public/snapshots"
+            curl -fsSL --max-time 15 "$BASE_URL/latest.json" -o backend/output/prev_latest.json || rm -f backend/output/prev_latest.json
+          fi
       - name: Run Multi-Source Pipeline (fail-closed)
         env:
           OPS_HEARTBEAT_URL: ${{ secrets.OPS_HEARTBEAT_URL }}
           OPS_ALERT_WEBHOOK_URL: ${{ secrets.OPS_ALERT_WEBHOOK_URL }}
-        run: python backend/pipeline.py --sync-mobile-asset --skip-ok-heartbeat
+        run: python backend/pipeline.py --sync-mobile-asset --skip-ok-heartbeat --prev-snapshot backend/output/prev_latest.json
       - name: Verify Snapshot Bundle (Dry-Run)
         run: python backend/publish_supabase.py --snapshot-dir backend/output --dry-run
       - name: Verify FCM Push Payload (Dry-Run)

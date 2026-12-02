@@ -9,7 +9,7 @@ class AppConfig {
   static const String appName = 'แจ้งเตือนน้ำท่วมยะลา';
   static const String appNameEn = 'Yala Flood Alert';
   static const String packageName = 'net.yala.floodapp';
-  static const String appVersion = '1.0.2';
+  static const String appVersion = '1.0.3';
   static const int formulaVersion = 5;
 
   // ── จังหวัดยะลา ────────────────────────────────────────────────────────
@@ -179,6 +179,7 @@ class AppConfig {
   // ── Deep link ──────────────────────────────────────────────────────────
   static const String deepLinkScheme = 'yalaflood';
   static const String deepLinkHostStation = 'station';
+  static const String deepLinkHostStations = 'stations';
   static const String deepLinkHostAlerts = 'alerts';
   static const String deepLinkHostSos = 'sos';
   static const String deepLinkHostShelters = 'shelters';

@@ -1,12 +1,18 @@
-version: 1
+version: 2
 province_code: "95"
 province_name_th: ยะลา
 province_name_en: Yala
+province_office_name_th: ศาลากลางจังหวัดยะลา
+province_office_lat: 6.5413
+province_office_lon: 101.2803
 amphoes:
   เมืองยะลา:
     name_en: Mueang Yala
-    lat: 6.5413
-    lon: 101.2803
+    office_name_th: ที่ว่าการอำเภอเมืองยะลา
+    office_lat: 6.5416
+    office_lon: 101.2810
+    lat: 6.5416
+    lon: 101.2810
     basin: แม่น้ำปัตตานี
     risk_zone: riverine
     is_flash_flood: false
@@ -16,8 +22,11 @@ amphoes:
     key_station_codes: ["X.40A", "BLGTD03", "PAT002"]
   รามัน:
     name_en: Raman
-    lat: 6.4798
-    lon: 101.4238
+    office_name_th: ที่ว่าการอำเภอรามัน
+    office_lat: 6.4795
+    office_lon: 101.4241
+    lat: 6.4795
+    lon: 101.4241
     basin: แม่น้ำสายบุรี
     risk_zone: riverine
     is_flash_flood: false
@@ -27,8 +36,11 @@ amphoes:
     key_station_codes: ["X.273"]
   ยะหา:
     name_en: Yaha
-    lat: 6.4748
-    lon: 101.1395
+    office_name_th: ที่ว่าการอำเภอยะหา
+    office_lat: 6.4757
+    office_lon: 101.1354
+    lat: 6.4757
+    lon: 101.1354
     basin: คลองยะหา / ปัตตานี
     risk_zone: riverine
     is_flash_flood: false
@@ -38,8 +50,11 @@ amphoes:
     key_station_codes: ["BLGTD04"]
   บันนังสตา:
     name_en: Bannang Sata
-    lat: 6.2620
-    lon: 101.2680
+    office_name_th: ที่ว่าการอำเภอบันนังสตา
+    office_lat: 6.2654
+    office_lon: 101.2644
+    lat: 6.2654
+    lon: 101.2644
     basin: แม่น้ำปัตตานี (ท้ายเขื่อนบางลาง)
     risk_zone: flash
     is_flash_flood: true
@@ -49,8 +64,11 @@ amphoes:
     key_station_codes: ["BLGTU05", "BLGTD01", "BLGTD02", "PAT001", "BLGTU06"]
   กรงปินัง:
     name_en: Krong Pinang
-    lat: 6.4117
-    lon: 101.2778
+    office_name_th: ที่ว่าการอำเภอกรงปินัง
+    office_lat: 6.4044
+    office_lon: 101.2692
+    lat: 6.4044
+    lon: 101.2692
     basin: แม่น้ำปัตตานี
     risk_zone: flash
     is_flash_flood: true
@@ -60,8 +78,11 @@ amphoes:
     key_station_codes: ["FOP045"]
   เบตง:
     name_en: Betong
-    lat: 5.7853
-    lon: 101.0587
+    office_name_th: ที่ว่าการอำเภอเบตง
+    office_lat: 5.7745
+    office_lon: 101.0724
+    lat: 5.7745
+    lon: 101.0724
     basin: ต้นแม่น้ำปัตตานี / คลองเบตง
     risk_zone: flash
     is_flash_flood: true
@@ -71,8 +92,11 @@ amphoes:
     key_station_codes: ["MOU454", "BLGTU02"]
   ธารโต:
     name_en: Than To
-    lat: 6.1525
-    lon: 101.0809
+    office_name_th: ที่ว่าการอำเภอธารโต
+    office_lat: 6.1674
+    office_lon: 101.1815
+    lat: 6.1674
+    lon: 101.1815
     basin: เหนือเขื่อนบางลาง / คลองใหญ่
     risk_zone: flash
     is_flash_flood: true
@@ -82,8 +106,11 @@ amphoes:
     key_station_codes: ["X.77"]
   กาบัง:
     name_en: Kabang
-    lat: 6.4590
-    lon: 101.0230
+    office_name_th: ที่ว่าการอำเภอกาบัง
+    office_lat: 6.4259
+    office_lon: 101.0218
+    lat: 6.4259
+    lon: 101.0218
     basin: คลองกาบัง / ปัตตานีตอนบน
     risk_zone: flash
     is_flash_flood: true

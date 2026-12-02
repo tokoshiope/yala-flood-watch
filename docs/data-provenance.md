@@ -2,7 +2,7 @@
 
 > **Mandatory Rule (`AGENTS.md §2.2 & §5.1`):** Every dataset, hydrological threshold, geographic boundary, elevation value, emergency phone number, evacuation center, and citizen safety instruction used in Yala Flood Watch **MUST** trace to an authoritative entry below. Any unverified datum, coordinate, or phone number MUST carry an explicit verification flag and MUST NEVER be fabricated.
 
-*Last verified: 2026-11-27*
+*Last verified: 2026-12-02*
 
 ---
 
@@ -41,11 +41,11 @@
 | File | Coverage | Authoritative Source | License | Topology / Quality Guarantee |
 |---|---|---|---|---|
 | `yala_subdistricts.geojson` | 58 Subdistricts (ตำบล) of Yala (`province_code=95`) | GeoThai/boundaries (`subdistricts.geojson` — DOPA-aligned curved administrative boundaries, 6,075 vertices across 58 tambons `950101`–`950802`) | Open Data (GeoThai / DOPA) | Curved natural river/ridge borders, exact shared arcs, `0` self-intersections, `0` pairwise crossings |
-| `yala_amphoes.geojson` | 8 Amphoes (อำเภอ) of Yala | GeoThai/boundaries (`districts.geojson` — exact DOPA-aligned amphoe boundaries matching the 58 subdistricts) | Open Data (GeoThai / DOPA) | `0.00000%` area discrepancy vs sum of 58 subdistricts (`100%` shared borders), `0` self-intersections |
-| `yala_villages.json` | 449 Villages / Communities | DOPA Thailand Administrative Divisions (`open-admin-data`) + Open-Meteo Copernicus DEM GLO-90 MSL + Zone A/B/C exposure classification | Open Data + CC BY 4.0 | Strictly inside Yala bbox (`lat 5.5–7.2`, `lon 100.5–101.9`) |
-| `yala_village_zones.geojson` | 444 Village territorial zones (468 rings) inside all 58 tambons | Exact planar half-edge curved Voronoi partition of each GeoThai curved tambon around DOPA village coordinates (6-decimal precision) | Derived (exact vector) | `100.00000%` exact alignment to curved tambon boundary, `0` self-intersections, `0` pairwise crossings, zero stair-steps |
+| `yala_amphoes.geojson` & `amphoes.yaml` | 8 Amphoes (อำเภอ) of Yala + Yala Provincial Hall (`ศาลากลางจังหวัดยะลา`, `6.5413, 101.2803`) + 8 Amphoe District Offices (`ที่ว่าการอำเภอทั้ง 8 แห่ง`: เมืองยะลา `6.5416, 101.2810`, รามัน `6.4795, 101.4241`, ยะหา `6.4757, 101.1354`, บันนังสตา `6.2654, 101.2644`, กรงปินัง `6.4044, 101.2692`, เบตง `5.7745, 101.0724`, ธารโต `6.1674, 101.1815`, กาบัง `6.4259, 101.0218`) | GeoThai/boundaries (`districts.geojson` — DOPA-aligned) + DOPA / OpenStreetMap verified administrative office coordinates (`office_lat`, `office_lon`, `office_name_th`) | Open Data (GeoThai / DOPA / ODbL) | `0.00000%` area discrepancy vs sum of 58 subdistricts (`100%` shared borders), `0` self-intersections, **8/8 (100%)** district offices strictly inside own amphoe & administrative seat tambon |
+| `yala_villages.json` | 449 Villages / Communities | DOPA Thailand Administrative Divisions (`open-admin-data`) + Open-Meteo Copernicus DEM GLO-90 MSL + Zone A/B/C exposure classification; **65 villages** whose raw upstream DOPA coordinates fell outside their GeoThai tambon polygon were projected safely inward inside their own tambon with zero coordinate collisions (preserving original `elevation_msl`, `exposure_zone`, `rel_height_m`) | Open Data + CC BY 4.0 | Strictly inside Yala bbox (`lat 5.5–7.2`, `lon 100.5–101.9`) and **449/449 (100%)** strictly inside own tambon polygon |
+| `yala_village_zones.geojson` | **449/449** approximate village territorial zones inside all 58 tambons | **โซนประมาณการพื้นที่หมู่บ้าน (อ้างอิงพิกัดกรมการปกครอง) ตัดตามแนวเขต 58 ตำบลจริง (ไม่ใช่แนวเขตหมู่บ้านทางการตามกฎหมาย)** — Exact concave-safe planar half-plane Voronoi partition of each GeoThai curved tambon around the 449 DOPA village coordinates (6-decimal precision, `LL-012`) | Derived (exact vector approximation; non-legal boundary) | `100%` 1-to-1 coverage (**449/449**), **449/449** villages strictly inside own zone, `<= 0.0003%` max area discrepancy across all 58 tambons (threshold `<= 0.1%`), `0` self-intersections, `0` pairwise crossings, zero stair-steps |
 | `yala_dem_grid.json` & `yala_elevation_zones.geojson` | 1,607 DEM cells across Yala (clipped strictly to Yala boundaries) | Copernicus DEM GLO-90 via Open-Meteo Elevation API | CC BY 4.0 | Tagged with `exposure_zone` (`A`/`B`/`C`) for Unified Matrix map coloring |
-| **Basemap Road/Dark Tiles (`CachingTileProvider`)** | Yala Province Light (CARTO Voyager) & Dark (CARTO Dark Matter) tiles | CARTO Basemaps / OpenStreetMap (`https://a.basemaps.cartocdn.com/...`) | CC BY 3.0 / ODbL (`© OpenStreetMap contributors · © CARTO`) | Replaces undocumented `mt1.google.com` scraping; bounded 500-tile local disk cache with offline graceful fallback |
+| **Basemap Road/Dark Tiles (`CachingTileProvider`)** | Yala Province Light & Dark tiles (GPU `ColorFiltered` Dark Mode `tileBuilder`, shared Light/Dark cache `yala_map_tiles_v2`) | OpenStreetMap (`https://tile.openstreetmap.org/{z}/{x}/{y}.png`) with compliant `User-Agent: YalaFloodAlert/1.0 (net.yala.floodapp)` (`LL-020`) | ODbL (`© OpenStreetMap contributors`) | Replaced CARTO after `HTTP 200 API KEY REQUIRED` watermark (`LL-020`) and undocumented `mt1.google.com` scraping; bounded 500-tile atomic local disk cache with magic-byte validation and offline graceful fallback |
 
 ---
 
@@ -61,6 +61,6 @@
 
 ### หมายเหตุจากการทบทวน 2026-11-29
 
-- **CARTO Basemaps** เครดิตและสิทธิ์ข้อมูลในตาราง §3 ควรอ่านคู่กับ [เงื่อนไขบริการ Basemaps ของ CARTO](https://carto.com/legal/basemap-terms/) ซึ่งระบุเงื่อนไข API key การระบุที่มา และโควตา ยังรอยืนยันสิทธิ์และเงื่อนไข cache ของ tile endpoint ใน build ที่ใช้อยู่
+- **OpenStreetMap Basemap (`LL-020`):** ยกเลิกการใช้ CARTO Basemaps ตั้งแต่วันที่ 2026-12-01 หลังตรวจพบ `HTTP 200 API KEY REQUIRED` watermark เปลี่ยนมาใช้ `https://tile.openstreetmap.org/{z}/{x}/{y}.png` พร้อม GPU `ColorFiltered` Dark Mode `tileBuilder`, `User-Agent: YalaFloodAlert/1.0 (net.yala.floodapp)`, และแคชดิสก์ท้องถิ่นจำกัด 500 ไทล์ (`yala_map_tiles_v2`) ระบุที่มา `© OpenStreetMap contributors` ครบถ้วน
 - **ศูนย์พักพิง** สถานะ `verified` ของรายชื่อ 5 แห่งในเมืองอ้างถึงตัวสถานที่ การเปิดรับในเหตุปัจจุบันต้องตรวจตามเหตุ และพิกัดหน้าประตูยังอยู่ในรายการขอยืนยันตาม [หนังสือขอข้อมูลจาก ปภ.ยะลา](launch/ddpm-yala-verification-letter.md#ตารางตรวจสอบและกรอกข้อมูลยืนยัน-8-อำเภอ-จยะลา)
 - **ข้อความไฟฟ้าใน Push ระดับ 4** รอ ปภ.ยะลา และหน่วยงานที่เกี่ยวข้องทบทวนถ้อยคำที่แสดงจริง โดยเทียบ [คำแนะนำ PEA เรื่องไฟฟ้าช่วงน้ำท่วม](https://www.pea.co.th/news/corporate-news/2475) แหล่งอ้างอิงส่วนนี้ใช้ประกอบการทบทวน รายการคำแนะนำในแอปยังอยู่ในขอบเขตงานถัดไป
