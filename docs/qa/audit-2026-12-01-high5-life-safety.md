@@ -2,7 +2,7 @@
 
 - **Date:** 2026-12-01
 - **Auditors:** `makubex-qa` (Independent Read-Only Context · Rounds 1–3) & `makubex-user-tester` (Independent Read-Only Context · Rounds 1–2)
-- **Scope:** Closure of HIGH-1 through HIGH-5 from `docs/qa/audit-2026-11-29-product-readiness.md` (`DEC-026`, `LL-014..LL-017`) on `apps/yala-flood` (`main` atop `0177815`)
+- **Scope:** Closure of HIGH-1 through HIGH-5 from [`docs/qa/archive-audit-history.md`](archive-audit-history.md#2026-11-29--product-readiness--life-safety-audit-high-15) (2026-11-29 Product Readiness Audit · `DEC-026`, `LL-014..LL-017`) on `apps/yala-flood` (`main` atop `0177815`)
 - **Final Verdicts:**
   - **`makubex-qa` (Round 3 Final):** **`GO`** (**0 BLOCKER · 0 HIGH · 0 MEDIUM · 0 LOW**)
   - **`makubex-user-tester` (Round 2 + Round 3 Closure):** **`PASS`** (0 BLOCKER · 0 HIGH; residual `MEDIUM-UX-R2-1` and `LOW-UX-R2-1` closed and verified by `makubex-qa` Round 3 + widget regression test)

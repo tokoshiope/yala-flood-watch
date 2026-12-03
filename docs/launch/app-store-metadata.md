@@ -1,37 +1,25 @@
-# App Store Connect Metadata & Review Submission Kit (`v1.0.1 Build 11`)
+# App Store Connect Metadata & Review Submission Kit (`Yala Flood Alert`)
 
-เอกสารคัดลอกวาง (Copy-Paste Ready) สำหรับส่งแอป **แจ้งเตือนน้ำท่วมยะลา (Yala Flood Alert)** ขึ้น Apple App Store พร้อมคำตอบครบทั้ง 6 ข้อตาม **Guideline 2.1 - Information Needed**
+Copy-paste ready metadata สำหรับส่งแอป **แจ้งเตือนน้ำท่วมยะลา (`Yala Flood Alert`)** ขึ้น Apple App Store (พร้อมคำตอบครบ 6 ข้อตาม Guideline 2.1 · ปัจจุบัน TestFlight ล่าสุด **`1.0.3 (Build 14)`**)
 
 ---
 
-## 1. ข้อมูลพื้นฐาน (App Information)
+## 1. App Information
 
-| ช่องใน App Store Connect | ค่าที่แนะนำ |
+| ช่องใน App Store Connect | ค่าที่ใช้จริง |
 |---|---|
-| **App Name (Thai)** | `แจ้งเตือนน้ำท่วมยะลา` |
-| **Subtitle (Thai, ≤30 chars)** | `แผนที่ระดับน้ำ-ฝน-เขื่อนบางลาง` |
-| **App Name (English)** | `Yala Flood Alert` |
-| **Subtitle (English, ≤30 chars)** | `Early Flood Alerts for Yala` |
-| **Bundle ID** | `net.yala.floodapp` |
-| **Version / Build** | `1.0.1` (Build `11`) |
-| **Primary Category** | `Weather` (สภาพอากาศ) |
-| **Secondary Category** | `Utilities` (เครื่องมือ) |
-| **Pricing** | **Free (฿0 / $0)** — Zero In-App Purchases, Zero Ads |
-| **Age Rating** | `4+` (ไม่มีเนื้อหาความรุนแรง/พนัน/บัญชีผู้ใช้/UGC) |
-| **Privacy Policy URL** | `https://tokoshiope.github.io/yala-flood-watch/privacy.html` |
-| **Support URL** | `https://tokoshiope.github.io/yala-flood-watch/terms.html` |
-| **Export Compliance** | `No` (`ITSAppUsesNonExemptEncryption = false`) |
+| **App Name / Subtitle (Thai, ≤30)** | `แจ้งเตือนน้ำท่วมยะลา` / `แผนที่ระดับน้ำ-ฝน-เขื่อนบางลาง` |
+| **App Name / Subtitle (English, ≤30)** | `Yala Flood Alert` / `Early Flood Alerts for Yala` |
+| **Bundle ID / Latest TestFlight Build** | `net.yala.floodapp` · `1.0.3` (Build `14`) |
+| **Primary / Secondary Category** | `Weather` / `Utilities` |
+| **Pricing / Age Rating / Export Compliance** | **Free (฿0 / \$0 · Zero IAP/Ads)** · `4+` (0% UGC) · `No` (`ITSAppUsesNonExemptEncryption = false`) |
+| **Privacy Policy / Support URL** | `https://tokoshiope.github.io/yala-flood-watch/privacy.html` · `https://tokoshiope.github.io/yala-flood-watch/terms.html` |
 
----
-
-## 2. Keywords (≤100 characters)
-
+## 2. Keywords (≤100 chars)
 - **Thai:** `น้ำท่วมยะลา,แจ้งเตือนน้ำท่วม,ยะลา,เขื่อนบางลาง,ระดับน้ำ,ศูนย์พักพิง,ปภ,ฝนยะลา,เบตง,รามัน`
 - **English:** `yala,flood,warning,thailand,bang lang dam,water level,rain forecast,shelter,emergency,alert`
 
----
-
-## 3. Description (คำอธิบายแอป)
+## 3. Description (Copy-Paste Ready)
 
 ### ภาษาไทย (Primary)
 ```text
@@ -65,29 +53,20 @@ Key Features:
 Disclaimer: This is an independent public-interest tool, not an official government app or primary rescue dispatch channel. In life-threatening emergencies, call 1784, 073-203559, or 1669 directly.
 ```
 
----
+## 4. App Privacy (Nutrition Labels — ตรงกับ `PrivacyInfo.xcprivacy`)
+- **Collect Data?** **No — Data Not Collected** (`NSPrivacyCollectedDataTypes = []`, GPS ใช้เฉพาะในเครื่องหลัง consent, ไม่มีบัญชี, 0% UGC)
+- **Tracking / Contact / Identifiers / Usage / Diagnostics:** **None / No** (`NSPrivacyTracking = false`)
 
-## 4. App Privacy (Nutrition Labels ใน App Store Connect)
-
-| คำถามใน App Store Connect | คำตอบที่ถูกต้องตรงกับ `PrivacyInfo.xcprivacy` (v1.0.1) |
-|---|---|
-| Do you or your third-party partners collect data from this app? | **No — Data Not Collected** (พิกัด GPS ประมวลผลเฉพาะในเครื่องเมื่อผู้ใช้กดยินยอม ไม่ส่งขึ้นเซิร์ฟเวอร์ · ไม่มีบัญชีผู้ใช้ · ไม่มี UGC · ตรงกับ `NSPrivacyCollectedDataTypes = []` ใน `PrivacyInfo.xcprivacy`) |
-| Used for Tracking? | **No** (`NSPrivacyTracking = false`) |
-| User-Generated Content (UGC)? | **None (0% UGC)** |
-| Contact Info / Identifiers / Usage Data / Diagnostics? | **None / ไม่เก็บ** |
-
----
-
-## 5. App Review Notes (Copy-Paste ลงช่อง App Review Information → Notes — ตอบครบทั้ง 6 ข้อ ≤ 4,000 ตัวอักษร)
+## 5. App Review Notes (Copy-Paste ลง App Review Information → Notes · ≤ 4,000 chars)
 
 ```text
 Thank you for reviewing Yala Flood Alert (แจ้งเตือนน้ำท่วมยะลา). Below are all 6 items requested under Guideline 2.1:
 
 1. Physical Device Screen Recording:
 - Video URL (physical iPhone, latest iOS): [PASTE VIDEO LINK HERE]
-- Shows app launch from Home Screen across all 5 tabs: Map (Bang Lang Dam status, quick 15s home-district setup, local-only Home & Family Watchlist up to 5 pins with offline voice briefing & 1-tap LINE/clipboard share card, 3-level district/subdistrict/village elevation map on CARTO/OSM tiles with offline caching, optional GPS with in-app PDPA consent before iOS When-In-Use prompt, and map pin comparison), Flood Info (iOS-style hourly rain bar chart with % probability, 14 water stations showing remaining-to-bank distance, interactive 7-day trend chart 24h/3d/7d, village/subdistrict watch lists), Emergency Contacts (disclaimer + phone/LINE/Facebook links), Shelters (dynamic OTA shelter list sorted nearest to user's pin, district filters, Google Maps routing, direct call buttons with phone numbers), and Settings (4-language switch, offline Evacuation Guide, 1-5 alert guide, Large Text Mode, one-tap data wipe).
-- Accounts/Login/Deletion: None (no account or registration). One-tap local reset in Settings -> "Delete All My Data (PDPA)".
-- UGC: None — all SOS messaging and community reporting were removed; read-only public telemetry & emergency directory only.
+- Shows launch from Home Screen across all 5 tabs: Map (Bang Lang Dam status, 15s home-district setup, local-only Family Watchlist up to 5 pins with offline voice briefing & 1-tap LINE/clipboard share card, 3-level district/subdistrict/village map on OpenStreetMap tiles with offline caching & toggleable DEM layer, optional When-In-Use GPS after in-app PDPA consent, and map pin comparison), Situation (24h hourly rain bar chart with % probability, district cards with pinning & full village-list detail screen), Water Stations (14 stations showing remaining-to-bank distance & interactive 24h/3d/7d chart), Emergency (disclaimer + verified phone/LINE/Facebook links, and OTA Evacuation Shelters with call-first buttons, historical confirmation dialog & Google Maps routing), and Settings (4-language switch, System/Light/Dark theme, offline Evacuation Guide, 1-5 alert guide, Large Text Mode, 1-tap data wipe).
+- Accounts/Login/Deletion: None. One-tap local reset in Settings -> "Delete All My Data (PDPA)".
+- UGC: None — read-only public telemetry & emergency directory only.
 - Paid/IAP: None — 100% free forever, zero IAP, zero ads.
 
 2. Purpose, Audience, Problem & Value:
@@ -98,13 +77,13 @@ Thank you for reviewing Yala Flood Alert (แจ้งเตือนน้ำ�
 3. Setup & Testing Instructions:
 - No login, demo credentials, or sample files needed. All 5 tabs work immediately with CDN-first live + bundled offline data.
 - Switch to English: tap the top 15s setup banner or 5th tab ("ตั้งค่า") -> first dropdown ("ภาษา / Language") -> "🇬🇧 English".
-- Map: tap district chips to drill down; tap "+ Add" to test Family Watchlist, offline voice briefing, and 1-tap Share Card; long-press inside Yala to test pin elevation comparison.
-- Info: tap any rain bar to inspect; tap any station for the 7-day chart (24h/3d/7d).
+- Map: tap district polygons/chips to drill down; tap "+ Add" to test Family Watchlist, offline voice briefing, and 1-tap Share Card; long-press inside Yala to test pin elevation comparison.
+- Situation & Stations: tap any rain bar to inspect; tap any district for full village list; tap any station for the 7-day chart (24h/3d/7d).
 
 4. External Services & Platforms:
 - ThaiWater Public API v3 (HII — https://api-v3.thaiwater.net): Open data for 14 water stations, 7-day graphs, 87+ rain gauges, Bang Lang Dam.
 - Open-Meteo Weather & GloFAS v4 (CC BY 4.0 — https://open-meteo.com): 24-72h rain & 7-day river discharge forecasts.
-- GitHub Actions + Supabase Storage CDN: Signed read-only JSON snapshots updated every 10 min (CDN-first client fetch).
+- GitHub Actions + Supabase Storage CDN: Signed read-only JSON snapshots updated every 10 min (CDN-first client fetch with raw-byte SHA-256 verification).
 - Firebase Cloud Messaging (FCM)/APNs: Anonymous district-topic alerts (no accounts/PII).
 - OpenStreetMap public basemap tiles (ODbL) with bounded local disk caching, plus standard external links (tel:, Google Maps Directions URL, official LINE/Facebook).
 

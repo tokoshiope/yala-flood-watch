@@ -1,329 +1,80 @@
-# 04 — หลักการคำนวณหลัก (Core Methodology)
+# 04 — หลักการคำนวณหลัก (Core Methodology · `formula_version = 5`)
 
-> **เอกสารฐาน 04 ของโครงการ** · **อัปเกรดเป็น `formula_version = 2` (Approved by Founder: 2026-11-24 — `DEC-012`)**
-> **สเปกและ Test Vectors ล่าสุด (`formula_version = 2`):** ดู [`specs/spec-multisource-early-warning-v2.md`](specs/spec-multisource-early-warning-v2.md)
-> - สูตรหลัก v2: `Score = clamp(round_half_up(100 * (0.45*W + 0.22*R + 0.13*F + 0.10*D + 0.10*C), 1), 0, 100)`
-> - รองรับ Rate-of-Rise `dH/dt`, ฝนจริง 87 สถานี (`R`), พยากรณ์ฝน 24–72 ชม. (`F`), สัญญาณระบายน้ำ/Spillway เขื่อนบางลาง 6–12 ชม. (`D`), และกฎเขต Flash Flood ไร้สถานีน้ำ (อ.กาบัง)
-> - ทดสอบ Parity 100% ระหว่าง Python (`backend/pipeline.py`) และ Dart (`mobile/app/lib/services/alert_engine.dart`) ด้วย `TV2-1`–`TV2-9`
-> *(เนื้อหาด้านล่างคงบันทึก `formula_version = 1` เป็นประวัติอ้างอิง baseline)*
+> **เอกสารฐาน 04** · **สูตรปัจจุบัน: `formula_version = 5` (Unified Impact-Based Early Warning Framework · Gate 2 Approved `DEC-022` & Hardened `DEC-026`)**
+> **สเปกต้นฉบับ:** [`specs/spec-unified-impact-early-warning-v5.md`](specs/spec-unified-impact-early-warning-v5.md) · **Python ↔ Dart Parity 100%:** `backend/pipeline.py` (`compute_alert_v5`) ↔ `mobile/app/lib/services/alert_engine.dart` (`AlertEngine.assessV5`)
 
 ---
 
-## 1. สูตร Alert Score
+## 1. ความหมายระดับแจ้งเตือน 1–5 เอกภาพทุกหน้าจอ (Citizen Semantics)
 
-```text
-Alert Score = 0.5 × W + 0.25 × R + 0.15 × F + 0.10 × C
-```
-
-| ตัวแปร | ความหมาย | น้ำหนัก | ช่วง | แหล่ง |
-|---|---|---:|---|---|
-| **W** | ระดับน้ำ (น้ำหนักหลัก) | 0.50 | 0–1 | ThaiWater `waterlevel_msl` + `left_bank` |
-| **R** | ฝนจริง | 0.25 | 0–1 | TMD `rain_1h` (ยังไม่ผูก) |
-| **F** | พยากรณ์ฝน | 0.15 | 0–1 | TMD `forecast_24h` (ยังไม่ผูก) |
-| **C** | รายงานชุมชน | 0.10 | 0–1 | รายงานในแอพ (trust ≥ 3) |
-
-คะแนนรวม = `round(100 × (0.5W + 0.25R + 0.15F + 0.10C), 1)` แล้ว `clamp(0, 100)`
-
-> เหตุผลของน้ำหนัก: ระดับน้ำเป็นตัวทำนายที่น่าเชื่อถือที่สุด; **ฝนอย่างเดียวไม่ push** (ดูข้อ 6)
+| ระดับ | ภาษาไทย | สี | ความหมายมาตรฐาน (Map / Amphoe / Village / Station / Push) |
+|---:|---|---|---|
+| **5** | **อันตราย** | `#B71C1C` | **น้ำท่วมพื้นที่แล้ว ต้องอพยพ** |
+| **4** | **เตือนภัยสูง** | `#E53935` | **พื้นที่ใกล้เคียงอยู่ระดับอันตราย หรือน้ำจ่อล้นตลิ่ง/ฝนวิกฤต ระดับน้ำอาจเพิ่มมาสูงถึงได้ พร้อมอพยพทันที** *(รวมคำแนะนำตัดไฟ กฟภ. 1129 ขณะมือและพื้นยังแห้ง)* |
+| **3** | **เตือนภัย** | `#EF6C00` | **มีแนวโน้มที่จะต้องอพยพภายใน 24 ชม. หรือเร็วกว่านั้น หรือกะทันหัน** |
+| **2** | **เฝ้าระวัง** | `#F9A825` | **ระดับที่ต้องเริ่มเตรียมตัวพร้อมรับมือน้ำท่วม** |
+| **1** | **ปกติ** | `#2E7D32` | **ต่ำกว่าระดับเฝ้าระวัง ไม่มีปัจจัยต้องรับมือ** |
 
 ---
 
-## 2. กฎ Normalization (W / R / F / C)
+## 2. Layer 1 — Basin & Station Hazard Engine (`compute_alert_v5` ↔ `assessV5`)
 
-### 2.1 W — ระดับน้ำ (0.50)
+### 2.1 เกณฑ์รายสถานีและการจัดการ Datum (`backend/registry/stations.yaml`)
+- **เกณฑ์ทางการ สทภ.8 (2568):** `X.40A` บ้านท่าสาป (`watch_m = 15.50`, `critical_m = 16.50`) · `X.77` บ้านหัวสะพาน (`watch_m = 38.00`, `critical_m = 39.70`) · `X.273` บ้านปายอยือนิ (`watch_m = 15.00`, `critical_m = 16.50`)
+- **`PAT002` เมืองยะลา (หน้าเขื่อนทดน้ำปัตตานี):** ปรับ `watch_m = 13.30 m` (`mid = 13.575`, `high = 13.7125`, `critical_m = 13.85`) เหนือระดับควบคุมปกติ (`12.43–13.00 m`) เพื่อตัด false Lv 2 ในวันแห้ง (`LL-003`)
+- **`FOP045` สะพานกรงปินัง (`datum_unverified: true`):** ไม่ใช้ `bank - level` (`19.3 m` gap) กดระดับเตือน; ประเมินจาก `dH/dt`, `situation_level == 5`, ฝน/เขื่อน และตั้ง `confidence = "medium"` (`LL-004`)
+- **เกณฑ์กึ่งกลาง:** `mid = (watch + crit) / 2.0`, `high = (mid + crit) / 2.0`, `steady_band = ±0.05 m`
+- **อัตราการขึ้นต่อชั่วโมง (`delta_hours` — `DEC-026` HIGH-3):** `dh = round(H - H_prev, 4)`, `dh_per_h = dh / delta_hours` (จากช่วงเวลาจริงหรือความถี่หน่วยงาน; ถ้าไม่ทราบ cadence → fail-closed `time_to_bank_h = None`). เมื่อ `dh_per_h >= 0.05` และ `H < crit`: `time_to_bank_h = round((crit - H) / dh_per_h, 2)`
+- **สเกล ThaiWater `situation_level` 1–5 (`LL-002`):** `1` น้อยวิกฤต (≤10%), `2` น้อย (10–30%), `3` ปกติ (30–70%) → ไม่ใช่สัญญาณน้ำท่วม; `4` มาก (70–100%) → ใช้เป็น Lv 2 fallback **เฉพาะสถานีไร้ตลิ่ง/unverified**; `5` ล้นตลิ่ง (>100%) → ยืนยัน **Lv 5 เฉพาะเมื่อ `stale == False`** (`stale == True` → บล็อกด้วย flag `stale_agency_overflow_suppressed`, `DEC-026` HIGH-1)
 
-**สูตรหลัก**
+### 2.2 เกณฑ์ระดับน้ำและเตือนภัยล่วงหน้า (Proactive Early Warning ≤ Lv 4)
 
-```text
-W = clamp((H − H_normal) / (H_bank − H_normal), 0, 1)
-```
+| ระดับ | เงื่อนไขระดับน้ำ (`water_stage_level` · ต้อง `fresh`) | เงื่อนไขเตือนภัยล่วงหน้า (`early_warning_level`, เพดานสูงสุด **Lv 4**) |
+|---:|---|---|
+| **5** | `H >= crit` **หรือ** (`situation_level >= 5` และ `not stale`) | *(สงวนเฉพาะน้ำล้นตลิ่งจริง — ห้ามกระตุ้นจากฝน/เขื่อนอย่างเดียว)* |
+| **4** | `high <= H < crit` **หรือ** (`mid <= H < high` & `dH >= +0.30`) **หรือ** (`H >= watch` & `time_to_bank_h <= 6.0`) | • **Urban Pluvial รุนแรง (`is_urban_basin`):** (`rain_1h>=75` or `rain_24h>=200` or `rain_72h>=300`) & `api_7d>=120` & (`rain_1h>=25` or `forecast_6h>=30`)<br>• **Flash Flood รุนแรง (`is_flash_flood` รวม อ.กาบัง):** ฝนสุดขั้วเดียวกัน & `api_7d>=120` & (`rain_1h>=30` or `forecast_6h>=25`)<br>• **เขื่อนบางลางวิกฤต (`not is_dam_stale`):** `dam_spillway_active` & (`water_stage_level>=2` or `inflow_daily>=90`) |
+| **3** | `mid <= H < high` **หรือ** (`watch <= H < mid` & `dH >= +0.15`) **หรือ** (`H >= watch` & `time_to_bank_h <= 24.0`) | • **เขื่อนบางลางเปิด Spillway** (`spilled > 0` · น้ำถึง บันนังสตา 2–4 ชม., กรงปินัง 4–6 ชม., เมืองยะลา 6–12 ชม.)<br>• **Urban Pluvial หนัก:** (`rain_1h>=45` or `rain_24h>=140` or `rain_72h>=240`) & (`api_7d>=90` or `forecast_6h>=30` or `rain_1h>=55`)<br>• **Flash Flood:** (`R>=0.65` & (`api_7d>=90` or `F>=0.50` or `C>=0.60`)) or `R>=0.85` |
+| **2** | `watch <= H < mid` (sideway / ลดลง / ขึ้นช้า) | • **เขื่อนบางลางสูง (`not is_dam_stale`):** `storage>=75%` or `released>=12` or `inflow>=50` (`D>=0.45`)<br>• **Flash/Wet-Soil Watch:** `is_flash_flood` & (`R>=0.65` or `C>=0.60` or (`api_7d>=126` & `R>=0.45`)) |
+| **1** | `H < watch` (และ `sit` ใน `{1,2,3,None}`) | ไม่มีเงื่อนไขฝน/ดิน/เขื่อนเข้าเกณฑ์ |
 
-| ตัวแปร | ความหมาย | แหล่ง | กฎ |
-|---|---|---|---|
-| `H` | ระดับน้ำล่าสุด | `waterlevel_msl` (ถ้าไม่มีใช้ `waterlevel_m`) | ต้องเป็นตัวเลข |
-| `H_bank` | ระดับตลิ่ง | `left_bank` → `right_bank` → `min_bank` | **ต้อง > 0** ไม่อย่างนั้น W=0 |
-| `H_normal` | ระดับน้ำปกติ | **median 30 วัน** ของสถานีเดียวกัน | bootstrap เริ่มต้นด้วย `H_bank − 2.0` ม. |
-
-**กฎเพิ่มเติมสำหรับ W**
-
-| กรณี | พฤติกรรม |
-|---|---|
-| `H_bank <= 0` หรือขาด | `W = 0` และ `water_signal = false` (ไม่คำนวณ W) |
-| ข้อมูลเกิน 30 นาที | `W = 0`, `stale = true` (fail-closed) |
-| ไม่มีตลิ่งแต่มี `situation_level` | ใช้ `W = situation_level / 4` (1→0.25, 2→0.50, 3→0.75, 4→1.00) |
-| ไม่มีทั้งสองอย่าง | `W = 0`, `water_signal = false` |
-| `situation_level` มีค่า | ใช้เป็น **floor ของระดับ** (ดูข้อ 5) และตั้ง flag เมื่อขัดกัน |
-
-### 2.2 R — ฝนจริง (0.25)
-
-```text
-R = clamp(rain_1h / 60, 0, 1)        // ค่าอิ่มตัว 60 mm/h
-```
-
-| กรณี | พฤติกรรม |
-|---|---|
-| ขาดข้อมูล | `R = 0`, `rain_stale = true` |
-| ข้อมูลเกิน 60 นาที | `R = 0` (ตาม AC-003) |
-| ยังไม่มี API TMD | `R = 0` จนกว่าจะผูก (Phase 1) |
-
-### 2.3 F — พยากรณ์ฝน (0.15)
-
-```text
-F = clamp(forecast_24h / 120, 0, 1)   // ค่าอิ่มตัว 120 mm/24h
-```
-
-| กรณี | พฤติกรรม |
-|---|---|
-| ขาดข้อมูล | `F = 0` |
-| ยังไม่มี API TMD | `F = 0` จนกว่าจะผูก |
-
-### 2.4 C — รายงานชุมชน (0.10)
-
-```text
-C = clamp(report_count_60min / 5, 0, 1)   // ค่าอิ่มตัว 5 รายงาน/ชม.
-```
-
-| กฎ | เหตุผล |
-|---|---|
-| นับเฉพาะ `trust_score >= 3` | กันสแปม (ตาม AC-403) |
-| จำกัด 1 รายงาน/ผู้ใช้/ชม. | กันผู้เดียวกันเดดให้ C=1 (ตาม AC-402) |
-| ทุก 60 นาที | กันรายงานเก่า |
-
-### 2.5 ค่าเริ่มต้นเมื่อขาดข้อมูล (สรุป)
-
-| ตัวแปร | ค่าเมื่อขาด | flag |
-|---|---|---|
-| W | 0 (ยกเว้นใช้ situation mapping) | `water_signal=false` |
-| R | 0 | `rain_stale=true` |
-| F | 0 | — |
-| C | 0 | — |
-
-> **ผลกระทบณ ปัจจุบัน:** เพราะ TMD ยังไม่ผูก และข้อมูลย้อนหลังยังไม่มี สูตรใน production จึงพึ่ง
-> `W` (จากระดับน้ำ/ตลิ่ง) และ `situation_level` เป็นหลัก — ต้องตั้ง `formula_version=1` และ log ค่าที่ขาดทุกรอบ
+- **ผลระดับสุดท้าย:** `level = max(water_stage_level, agency_overflow_level, early_warning_level)` · กำกับ `alert_basis` (`water_stage` / `agency_overflow` / `rain_dam_early_warning` / `monitoring`)
+- **ความสดข้อมูลเขื่อน (`is_dam_stale` — `DEC-026` HIGH-3):** ข้อมูลรายชั่วโมง (กฟผ.) เก่า `> 12 ชม.` หรือรายวัน (ชป.) เก่า `> 48 ชม.` (หรือไม่มี timestamp) → ปฏิเสธสัญญาณเขื่อน (`D = 0`)
+- **ตัวแปรประกอบ:** `R = clamp(max(rain_1h/60, rain_24h/150, rain_72h/260), 0, 1)` · `API_7d = Σ_{i=0..6} P_{t-i}·exp(-i/4.0)` (`A = clamp(api_7d/180, 0, 1)`) · `F = clamp(max(f6/50, f24/110, f72/200) + glofas_bonus, 0, 1)` (`ratio>=3.0 → +0.25`, `>=2.0 → +0.15`) · `C = 0` (0% UGC)
+- **Diagnostic Score (0–100 สำหรับจัดลำดับ):** `round_half_up_1(100 * (0.50W + 0.18R + 0.08A + 0.10F + 0.08D + 0.06C))` ใช้ `floor(v*10 + 0.5 + 1e-9)/10` ตรงกันทั้ง Python และ Dart (`level` ยึดตารางด้านบน ไม่ใช่ raw score)
+- **Hysteresis, Cooldown & Push Gate:** Hysteresis **3 ชั่วโมง** · Cooldown **30 นาที** (ยกเว้นระดับเพิ่มสูงขึ้นส่งทันที) · ห้าม Push จากฝนเบาอย่างเดียว (`should_push` ต้องมี `level >= 2` + สัญญาณหลัก) · **ห้ามประเมิน Push ใหม่จากแคชออฟไลน์** (`WaterSource.network` เท่านั้น)
 
 ---
 
-## 3. ตารางเกณฑ์ระดับ 1–5
+## 3. Layer 2 — Local Terrain Exposure Matrix (Zone A / B / C · 449 หมู่บ้าน)
 
-| ระดับ | ชื่อ | ช่วงคะแนน | คำแนะนำต่อผู้ใช้ | สี | situation_level ที่ควร |
-|---:|---|---|---|---|:--:|
-| 1 | ปกติ | 0–19 | ดูได้ตามปกติ | เขียว `#2E7D32` | 1 |
-| 2 | เฝ้าระวัง | 20–39 | ติดตามข่าว เตรียมถุงยังชีพ | เหลือง `#F9A825` | 2 |
-| 3 | เตือนภัย | 40–59 | เตรียมอพยพ ย้ายของสำคัญ | ส้ม `#EF6C00` | 3 |
-| 4 | เตือนภัยสูง | 60–79 | พร้อมอพยพทันที ติดต่อเจ้าหน้าที่ | แดงอ่อน `#EF5350` | 3–4 |
-| 5 | อันตราย | 80–100 | **อพยพทันที** ไปจุดพักพิง | แดงเข้ม `#C62828` | 4 |
+แยกพื้นที่ 449 หมู่บ้าน (และหมุด GPS/ผู้ใช้) เป็น 3 โซนจากระยะสถานีแม่น้ำใกล้สุด (`<= 5 km`) หรือความสูงเทียบพื้นหุบเขาตำบล (`elev - min_tambon_elev`) เพื่อแก้ปัญหา Backswamp Paradox (`LL-011`):
+- **Zone A (100 หมู่บ้าน · ที่ลุ่มต่ำ/แอ่ง/พื้นหุบเขา):** `elev <= bank + 1.5 m` (≤5 กม.) หรือ `rel_height <= 5.0 m`
+- **Zone B (66 หมู่บ้าน · ชายขอบน้ำท่วม):** `bank + 1.5 < elev <= bank + 5.0 m` หรือ `5.0 < rel_height <= 15.0 m`
+- **Zone C (283 หมู่บ้าน · ที่ดอน/เนินเขา):** สูงกว่า Zone B
 
-### 3.1 เกณฑ์ระดับ (pseudocode)
-
-```text
-level_from_score(s):
-  s < 20  -> 1
-  s < 40  -> 2
-  s < 60  -> 3
-  s < 80  -> 4
-  else    -> 5
-```
-
-### 3.2 ความเข้ากับโค้ดปัจจุบัน
-
-| ระบบ | ระดับ | หมายเหตุ |
-|---|---|---|
-| `RiskLevel` (prototype) | 4 ระดับ: unknown/normal/watch/warning/danger | ใช้ `situation_level` + ตลิ่ง |
-| Alert Score (เป้า) | 5 ระดับ | ใช้ใน snapshot/UI หลัก |
-| การ map | `normal→1`, `watch→2`, `warning→3`, `danger→4–5` ตามคะแนน | ต้องแสดง "ที่มา" ทุกครั้ง |
+| Basin Hazard (Layer 1) | Zone A | Zone B | Zone C (Option ก) |
+|---:|---|---|---|
+| **1 — ปกติ** | 1 | 1 | 1 |
+| **2 — เฝ้าระวัง** | 2 | 1 | 1 |
+| **3 — เตือนภัย** | 3 | 2 | 1 + ข้อความแนะนำ |
+| **4 — เตือนภัยสูง** | 4 | 3 | 1 + ข้อความระวังเส้นทาง/สาธารณูปโภค *(+ คำเตือนดินสไลด์ในอำเภอภูเขา)* |
+| **5 — อันตราย** | **5** | **4** *(ขึ้น 5 หาก `overflow_depth_m >= rel_height_B`)* | 1 + *"บ้านคุณอยู่สูงพ้นระดับน้ำแม่น้ำ แต่พื้นที่ลุ่มในอำเภออยู่ระดับอันตราย — ระวังเส้นทางสัญจร/ไฟฟ้า-ประปา"* |
 
 ---
 
-## 4. Override สำหรับเขตน้ำท่วมฉับพลัน (Flash Flood)
+## 4. Station Registry Schema & Verification Suites
 
-**เขตที่ใช้:** บันนังสตา, กรงปินัง, เบตง, กาบัง, ธารโต (5 อำเภอ)
-
-| เงื่อนไข | ผล |
-|---|---|
-| `R >= 0.7` (ฝนจริง ≥ 42 mm/h) | ยกระดับขึ้นอย่างน้อย 1 ระดับ |
-| `C >= 0.6` (≥ 3 รายงาน/ชม.) | ยกระดับขึ้นอย่างน้อย 1 ระดับ |
-| ทั้งสองเงื่อนไขเข้า | ยกได้สูงสุด 2 ระดับ |
-| ทุกกรณี | **ไม่เกินระดับ 5** |
-
-> เหตุผล: เขต flash flood น้ำท่วมใน 2–4 ชม. ระดับน้ำสถานีอาจยังปกติ ต้องเร่งน้ำหนักฝน/รายงานชุมชน
-> **คำขอ Gate 2:** ยืนยันว่ากฎ +1/+2 ไม่ทำให้ false alarm สูงเกิน (KPI-4 ≥ 90%)
+- **Dynamic Registry (`backend/registry/stations.yaml`):** เก็บ `code`, `source_id`, `name_th/en`, `river`, `amphoe_th/tumbon_th`, `lat/lon`, `left_bank_m`, `watch_m`, `critical_m`, `ground_level`, `agency`, `flash_flood`, `datum_unverified`, `active` — ห้าม hardcode ในโค้ด; เปลี่ยนเกณฑ์ต้องผ่าน Gate 2 + unit tests
+- **ชุดทดสอบยืนยัน Parity & Backtest:**
+  - Python ↔ Dart Parity Test Vectors (`TV5-1`..`TV5-16`): `backend/tests/test_pipeline.py` & `mobile/app/test/alert_engine_test.dart`
+  - Life-Safety 5 HIGH Regression Tests: `backend/tests/test_life_safety_high5.py` & `mobile/app/test/life_safety_high5_test.dart`
+  - Historical Flood Replay 2567–2568 (`backend/backtest_yala_2567_2568.py`): **`POD=1.00 / FAR=0.00 / CSI=1.00`** (9/9 scenarios — [`qa/backtest-yala-2567-2568.md`](qa/backtest-yala-2567-2568.md))
 
 ---
 
-## 5. Hysteresis, Cooldown และ Floor
-
-### 5.1 กฎ Floor จากเกณฑ์หน่วยงาน
-
-```text
-situation_floor_level = clamp(situation_level, 1, 4)   // ถ้ามีค่า
-base_level = max(level_from_score(score), situation_floor_level)
-```
-
-> สูตรต้อง **ไม่ลดระดับ** จากเกณฑ์ที่หน่วยงานประกาศไว้
-> ถ้า `situation_level >= 3` แต่ W ต่ำ ให้ตั้ง `flag = situation_score_mismatch` (ไม่บังคับยก W)
-
-### 5.2 Hysteresis (ล็อกระดับสูง)
-
-| กฎ | ค่า |
-|---|---|
-| ระดับสูงล็อก | 2 ชั่วโมง |
-| เมื่อคะแนนลดภายใน 2 ชม. | คงระดับเดิมไว้ (ยกเว้นมี override ใหม่สูงกว่า) |
-| เมื่อคะแนนเพิ่มขึ้น | อัปเดตทันที (ไม่รอ hysteresis) |
-
-### 5.3 Cooldown การแจ้งเตือน
-
-| กฎ | ค่า |
-|---|---|
-| ไม่ส่งซ้ำภายใน | 30 นาที |
-| ยกเว้น | ระดับสูงขึ้น → ส่งทันที |
-| ประวัติคะแนน | เก็บย้อนหลัง ≥ 30 วัน |
-
----
-
-## 6. หลักการ "ฝนอย่างเดียวไม่ Push"
-
-**เป้าหมาย:** ป้องกัน notification fatigue และ false alarm จากฝนที่ตกในยะลาบ่อยครั้งแต่ไม่ถึงบ้าน
-
-| # | กฎ | ตัวอย่าง |
-|---|---|---|
-| 1 | push เริ่มที่ **ระดับ 2** เป็นต้นไป (ระดับ 1 ไม่ push) | score 12.5 → ระดับ 1 → ไม่ push |
-| 2 | ต้องมี **สัญญาณหลัก** อย่างน้อย 1 อย่าง: `W > 0` หรือ `situation_level >= 2` หรือ `C >= 0.6` | W=0, R=0.9 → ไม่ push |
-| 3 | ถ้ามีแต่ `R > 0` (ฝนอย่างเดียว) → **ไม่ push** | R=0.9, W=0, situation=null → ไม่ push |
-| 4 | override เขต flash flood (R≥0.7) ยกระดับ แต่ **ยังต้องมีสัญญาณหลัก** ถึงจะ push | R=0.8, C=0.6 → push; R=0.8, C=0 → ไม่ push |
-| 5 | push เฉพาะอำเภอ/หมู่บ้านที่ผู้ใช้ subscribe | ไม่ส่งข้ามเขต |
-| 6 | แสดงคะแนนบนแอพได้ทุกกรณี (ไม่ห้ามแสดง) | ผู้ใช้เปิดเอง |
-
-> **หลักการ:** ฝนเป็น "ตัวเร่ง/ตัวขับ" ไม่ใช่ "ตัวตัดสิน" — ต้องมีหลักฐานว่าน้ำมาถึง/กำลังมาถึง
-> ยกเว้นเขต flash flood ที่ฝนภูเขาเป็นสัญญาณเดียวที่ "รวดเร็วพอให้ใช้เป็นเกณฑ์" (รอ Gate 2)
-
----
-
-## 7. ตัวอย่าง Test Vectors (คำนวณถูกต้องตามสูตร)
-
-| ID | สถานการณ์ | W | R | F | C | คะแนน | ระดับ | push? |
-|---|---|---|---:|---:|---:|---:|---:|---|
-| TV-1 | ตลิ่งพอดี (W=1) | 1.00 | 0 | 0 | 0 | 50.0 | 3 | ✅ (W>0) |
-| TV-2 | ที่สูงสุด | 1.00 | 1.00 | 1.00 | 1.00 | 100.0 | 5 | ✅ |
-| TV-3 | เขต flash ฝนหนัก | 0.00 | 1.00 | 0.50 | 0 | 32.5 | 2 → override +1 = **3** | ❌ (เหลือแต่ฝน) |
-| TV-4 | ปกติ | 0.20 | 0.10 | 0 | 0 | 12.5 | 1 | ❌ |
-| TV-5 | รายงานชุมชนหนาแน่น | 0.00 | 0.30 | 0.20 | 1.00 | 20.5 | 2 | ✅ (C≥0.6) |
-| TV-6 | ไม่มีตลิ่ง, situation=4 | 1.00* | 0 | 0 | 0 | 50.0 | 3 → floor 4 = **4** | ✅ (situation≥2) |
-| TV-7 | ฝนอย่างเดียว | 0.00 | 0.90 | 0 | 0 | 22.5 | 2 | ❌ (ฝนเดียว) |
-| TV-8 | flash + R≥0.7 และ C≥0.6 | 0.00 | 0.75 | 0 | 0.60 | 24.75 | 2 → +2 = **4** | ✅ (C≥0.6) |
-| TV-9 | hysteresis 5→ต่ำภายใน 2 ชม. | — | — | — | — | — | คง **5** | ไม่ซ้ำ |
-| TV-10 | situation=2, W=0.5 | 0.50 | 0 | 0 | 0 | 25.0 | 2 | ✅ (W>0) |
-
-\* TV-6: ใช้ `W = situation_level / 4 = 1.00` เพราะไม่มีตลิ่ง
-
-### 7.1 ข้อผิดพลาดใน PRD 9.6 ที่ต้องแก้ก่อน Gate 2
-
-| PRD vector | PRD ระบุ | คำนวณจริง | สรุป |
-|---|---|---|---|
-| 2 (น้ำสูงมาก: W=1, R=0.8, F=0.5, C=1) | 100 (cap) | **87.5** | ระดับยัง 5 แต่คะแนนไม่ใช่ 100 |
-| 4 (ปกติ: W=0, R=0.1) | 6 | **2.5** | ระดับ 1 ทั้งคู่ |
-| 5 (รายงานเยอะ: W=0, R=0.3, F=0.2, C=1) | 34 | **20.5** | ระดับ 2 ทั้งคู่ |
-| 1 (W=1) | 50 | 50 | ✅ ถูก |
-| 3 (flash) | 32.5 → override → 3 | 32.5 → base 2 → override 3 | ✅ ถูก (base คือ 2) |
-
-> ข้อมูลความผิดพลาดนี้ต้องแก้ใน PRD ก่อน Gate 2 เพื่อไม่ให้เกิด baseline ผิดใน QA
-
----
-
-## 8. Station Registry Schema (registry_version=1)
-
-> Registry คือแหล่งความจริงของสถานี/ตลิ่ง/พิกัด — **ไม่ hardcode ในโค้ด** (ตาม AGENTS.md §5)
-> เปลี่ยน registry ต้องผ่าน Gate 2; registry มี hash เช่นกัน
-
-```json
-{
-  "registry_version": 1,
-  "province_code": "95",
-  "stations": [
-    {
-      "code": "PAT002",
-      "source_id": 1345491088,
-      "name_th": "เมืองยะลา",
-      "name_en": "Patthani 2",
-      "river": "เขื่อนปัตตานี",
-      "amphoe_th": "เมืองยะลา",
-      "tumbon_th": "ตาเซะ",
-      "lat": 6.67525,
-      "lon": 101.286354,
-      "left_bank": 13.85,
-      "right_bank": 13.85,
-      "min_bank": 13.85,
-      "ground_level": 1.74,
-      "agency_shortname_th": "สสน.",
-      "flash_flood": false,
-      "default_situation_level": null,
-      "active": true
-    }
-  ]
-}
-```
-
-| Field | ประเภท | บังคับ | ความหมาย | แหล่ง |
-|---|---|:--:|---|---|
-| `code` | string | ✅ | รหัสสถานี (`tele_station_oldcode`) | API |
-| `source_id` | int | ✅ | id ใน API (`id`) | API |
-| `name_th/name_en` | string | ✅ | ชื่อ | API |
-| `river` | string | | แม่น้ำ/คลอง | API `river_name` |
-| `amphoe_th/tumbon_th` | string | ✅ | อำเภอ/ตำบล | API `geocode` |
-| `lat/lon` | number | ✅ | พิกัด | API |
-| `left_bank/right_bank/min_bank` | number | | ตลิ่ง (ม.รทก.) | API `station` |
-| `ground_level` | number | | ระดับพื้นดิน | API `station` |
-| `agency_shortname_th` | string | | หน่วยงาน | API `agency` |
-| `flash_flood` | bool | ✅ | เขตน้ำท่วมฉับพลัน | ทีม/หน่วยงาน |
-| `default_situation_level` | int/null | | เกณฑ์เริ่มต้น | หน่วยงาน |
-| `active` | bool | ✅ | เปิดใช้งาน | ทีม |
-
-### 8.1 กฎใช้ registry
-
-| กฎ | พฤติกรรม |
-|---|---|
-| จับคู่ | จับคู่ระหว่าง registry กับ API ด้วย `code` |
-| ข้อมูลขาด | ใช้ค่าจาก registry (เช่น ตลิ่ง) และตั้ง flag |
-| ไม่ตรงกัน | ห้ามเขียน snapshot ที่มี `code` ไม่มีใน registry (ยกเว้นเพิ่มสถานีใหม่ผ่าน Gate 2) |
-| เปลี่ยน registry | ต้องผ่าน Gate 2 + unit test + บันทึก changelog |
-
----
-
-## 9. การคำนวณ H_normal (bootstrap)
-
-| ขั้น | เงื่อนไข | วิธี |
-|---|---|---|
-| 1 | มีประวัติ ≥ 30 วัน | `H_normal = median(waterlevel_msl)` ของสถานีนั้น |
-| 2 | ยังไม่ครบ 30 วัน | `H_normal = H_bank − 2.0` ม. (หรือค่าจาก situation) + `h_normal_confidence=low` |
-| 3 | ไม่มีตลิ่ง | `W = situation_level/4` (ไม่คำนวณ W จากสูตรหลัก) |
-| 4 | ประวัติ | เก็บ history ตั้งแต่ Phase 1 (เป้า RPO ≤ 10 นาที) |
-
----
-
-## 10. การตรวจสอบและ QA
-
-| กระบวนการ | รายละเอียด |
-|---|---|
-| Unit test | ทดสอบ W/R/F/C normalization, threshold, override, hysteresis, floor ด้วย test vectors |
-| Independent QA | context แยก ตรวจสูตร/push/SOS ทุกครั้งก่อน Beta/Production |
-| Trace | Test ID → FR → AC (ตาม PRD 11) |
-| ข้อมูลจริง | ใช้ snapshot 14 สถานีเป็น test fixture (`test/fixtures/yala_water_sample.json`) |
-| บันทึก | ทุกการเปลี่ยน `formula_version`/เกณฑ์ → `decisions.md` + changelog |
-
----
-
-## 11. ข้อจำกัดของสูตร (ณ 23 พ.ค. 2568)
-
-| ข้อจำกัด | ผล |
-|---|---|
-| TMD ยังไม่ผูก | R=F=0 → คะแนนมาจาก W/situation/C เป็นหลัก |
-| ไม่มีประวัติ 30 วัน | H_normal ใช้ bootstrap; ความมั่นใจต่ำ |
-| 5 สถานีไม่มี `situation_level` | พึ่งระดับน้ำ/ตลิ่ง |
-| 2 สถานีไม่มีตลิ่ง | W=0 → พึ่ง situation/C |
-| สูตรยัง Draft | รอ Gate 2 ยืนยันน้ำหนัก/เกณฑ์/override |
-| ข้อมูลฝนใน prototype | `AppConfig.rainForecastEndpoint` ยังว่าง |
-
----
-
-> **สรุป:** `formula_version=1` = `0.5W + 0.25R + 0.15F + 0.10C` พร้อม normalization ที่ fail-closed
-> มี floor จาก `situation_level`, override เขต flash flood, hysteresis 2 ชม. และ cooldown 30 นาที
-> กฎเหล่านี้ต้องผ่าน Gate 2 และมี test vector ครบก่อนนำไปใช้จริงใน pipeline
+## 5. ประวัติวิวัฒนาการสูตร (Formula Evolution Summary)
+- **v1 (`DEC-003`):** `0.50W + 0.25R + 0.15F + 0.10C`, Hysteresis 2h (Baseline ก่อนเชื่อม 5 แหล่ง)
+- **v2 (`DEC-012`):** `0.45W + 0.22R + 0.13F + 0.10D + 0.10C` + `dH/dt` + เขื่อนบางลาง 6–12 ชม. + Flash Flood อ.กาบัง (`TV2-1..10`)
+- **v3 (`DEC-018`):** `0.38W + 0.22R + 0.10A + 0.12F + 0.10D + 0.08C` + `watch_m/critical_m` สทภ.8 + `API_7d` + GloFAS + Urban Pluvial Override + Hysteresis 3h (`TV3-1..10`)
+- **v4 (`DEC-021`):** Water-Stage Primary 5 ระดับ + แก้สเกล `situation_level` 1–5 + Non-water Early Warning ≤ Lv 3 (`TV4-1..14`)
+- **v5 (`DEC-022`, `DEC-026` — Active):** Unified Impact-Based Layer 1 (Early Warning ≤ Lv 4, `PAT002 13.30`, `FOP045 datum_unverified`, `delta_hours`, `is_dam_stale`, stale overflow suppression) + Layer 2 Zone A/B/C Matrix

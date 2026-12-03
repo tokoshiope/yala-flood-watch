@@ -1,15 +1,11 @@
 # Feature Spec: Unified Impact-Based Early Warning Framework (`formula_version = 5`)
 
-- **Date:** 2026-11-27
-- **Status:** Crystallized — Ready for Founder **Gate 2** Implementation Approval
-- **Target Scope:** Yala Province (`province_code = "95"`, 8 Amphoes, 58 Subdistricts, 449 Villages, 14 Telemetry Stations)
-- **Supersedes:** `docs/specs/spec-water-stage-alert-v4.md` (`formula_version = 4`)
+- **Date:** 2026-11-27 · **Status:** **Implemented & Active** (Gate 2 Approved `DEC-022`, Hardened `DEC-026` · QA v9 `PASS` & High-5 `GO`)
+- **Scope:** Yala Province (`province_code = "95"`, 8 Amphoes, 58 Subdistricts, 449 Villages, 14 Telemetry Stations) · **Supersedes:** `spec-water-stage-alert-v4.md`
 
 ---
 
-## 1. Single Source of Truth: Unified 5-Level Citizen Semantics
-
-Every screen and channel in Yala Flood Watch (Map DEM layer, Amphoe/Tambon/Village badges, User GPS/Pin card, Station detail, and Push Notifications) shares the exact same 5-level meaning:
+## 1. Unified 5-Level Citizen Semantics (All Screens & Push)
 
 | Level | Thai Label | Color | Citizen-Facing Meaning |
 |---:|---|---|---|
@@ -23,69 +19,41 @@ Every screen and channel in Yala Flood Watch (Map DEM layer, Amphoe/Tambon/Villa
 
 ## 2. Layer 1 — Basin & Station Hazard Engine (`compute_alert_v5` ↔ `AlertEngine.assessV5`)
 
-### 2.1 Station Watch Threshold & Datum Calibration (`backend/registry/stations.yaml`)
-1. **RID8 Official Criteria (preserved):**
-   - `X.40A` บ้านท่าสาป: `watch_m = 15.50`, `critical_m = 16.50`
-   - `X.77` บ้านหัวสะพาน: `watch_m = 38.00`, `critical_m = 39.70`
-2. **`PAT002` เมืองยะลา (หน้าเขื่อนทดน้ำปัตตานี ต.ตาเซะ):**
-   - Update `watch_m` from `12.35` → **`13.30 m`** (`mid = 13.575`, `high = 13.7125`, `critical_m = 13.85`) above normal controlled pool (`12.43–13.00 m`) to eliminate chronic dry-day Lv 2 false alarms.
-3. **`FOP045` สะพานกรงปินัง (`lvl 5.79` vs `bank 25.128`, `ground 5.95`):**
-   - Flag `datum_unverified: true` in `stations.yaml` & `AppConfig`.
-   - Do NOT rely on `bank_m - level_msl` (`19.3 m` gap) to suppress alerts; evaluate using `dH/dt`, ThaiWater `situation_level == 5`, rain/flash-flood/dam signals, and mark `confidence = "medium"` until พพภ./สสน. verifies the gauge datum.
-4. **All Other Banked Stations:** Retain `watch_m` safely above normal dry-season baseflow with `mid = (watch + crit) / 2.0`, `high = (mid + crit) / 2.0`, and `steady_band = 0.05 m`.
+### Station Threshold & Datum Calibration (`backend/registry/stations.yaml`)
+- **RID8 (สทภ.8) Official:** `X.40A` บ้านท่าสาป (`watch_m = 15.50`, `critical_m = 16.50`), `X.77` บ้านหัวสะพาน (`watch_m = 38.00`, `critical_m = 39.70`)
+- **`PAT002` เมืองยะลา:** `watch_m = 13.30 m` (`mid = 13.575`, `high = 13.7125`, `critical_m = 13.85`) above normal controlled pool (`12.43–13.00 m`)
+- **`FOP045` สะพานกรงปินัง:** `datum_unverified: true` (`lvl 5.79` vs `bank 25.128`, `ground 5.95`) — bypass `bank - level` suppression; evaluate via `dH/dt`, `situation_level == 5`, rain/dam, `confidence = "medium"`
+- **Other Banked Stations:** `mid = (watch + crit) / 2.0`, `high = (mid + crit) / 2.0`, `steady_band = 0.05 m`
+- **Time-to-Bank (`DEC-026` HIGH-3):** `dh_per_h = dH / delta_hours`; `time_to_bank_h = (crit - level_msl) / dh_per_h` when `dh_per_h >= 0.05` and `level_msl < crit` (fail-closed `None` if cadence unknown). Dam stale guard: `is_dam_stale()` (`hourly > 12h`, `daily > 48h`).
 
-### 2.2 Station / Basin 5-Level Rules (Proactive Early Warning + Rain/Dam Lv 4 Gate)
+### 5-Level Rules (`level = max(water_stage_level, agency_overflow_level, early_warning_level)`)
 
-Let `time_to_bank_h = (crit - level_msl) / dH` when `dH >= 0.05` and `level_msl < crit` (else `None`).
-
-| Level | Physical Water-Stage Condition (`water_stage_level`) | Non-Water Early-Warning Condition (`early_warning_level`, max **Lv 4**) |
+| Level | Physical Water-Stage (`water_stage_level`, fresh only) | Early Warning (`early_warning_level`, max **Lv 4**) |
 |---:|---|---|
-| **5 — อันตราย** | `H >= crit` **or** ThaiWater `situation_level >= 5` | *(Reserved for confirmed overflow / flooding — never triggered by rain alone)* |
-| **4 — เตือนภัยสูง** | • `high <= H < crit` (75%–99% of `watch → crit`)<br>• **or** `mid <= H < high` with `dH >= +0.30`<br>• **or** `H >= watch` with `time_to_bank_h <= 6.0` (projected overflow ≤ 6h) | • **Extreme Urban Pluvial (`is_urban_basin`):** (`rain_1h >= 75` or `rain_24h >= 200` or `rain_72h >= 300`) AND `api_7d >= 120` AND (`rain_1h >= 25` or `forecast_6h >= 30`)<br>• **Extreme Flash Flood (`is_flash_flood`, incl. อ.กาบัง):** same extreme rainfall + `api_7d >= 120` AND (`rain_1h >= 30` or `forecast_6h >= 25`)<br>• **Bang Lang Dam Critical Compound:** `dam_spillway_active` AND (`water_stage_level >= 2` or `inflow_daily >= 90` [D == 1.0 + extreme inflow]) |
-| **3 — เตือนภัย** | • `mid <= H < high`<br>• **or** `watch <= H < mid` with `dH >= +0.15`<br>• **or** `H >= watch` with `time_to_bank_h <= 24.0` (projected overflow ≤ 24h) | • **Bang Lang Dam Spillway Active** (`spilled > 0`, downstream lead time 2–12h)<br>• **Heavy Urban Pluvial (`is_urban_basin`):** (`rain_1h >= 45` or `rain_24h >= 140` or `rain_72h >= 240`) AND (`api_7d >= 90` or `forecast_6h >= 30` or `rain_1h >= 55`)<br>• **Flash Flood Early Warning (`is_flash_flood`):** (`R >= 0.65` AND (`api_7d >= 90` or `F >= 0.50` or `C >= 0.60`)) or `R >= 0.85` |
-| **2 — เฝ้าระวัง** | • `watch <= H < mid` (side way / falling / slow rise) | • **Bang Lang Dam Elevated:** `storage >= 75%` or `released >= 12` or `inflow >= 50` (`D >= 0.45`)<br>• **Flash / Urban Wet-Soil Watch:** `is_flash_flood` and (`R >= 0.65` or `C >= 0.60` or (`api_7d >= 126` and `R >= 0.45`)) |
-| **1 — ปกติ** | `H < watch` (and ThaiWater `sit` in `{1, 2, 3, None}`; `sit == 4` only Lv 2 fallback for unbanked gauges) | No qualifying rain/soil/dam triggers |
+| **5** | `H >= crit` **or** (`situation_level >= 5` and `not stale`) | *(Reserved for confirmed overflow — never rain alone)* |
+| **4** | `high <= H < crit`, **or** (`mid <= H < high` & `dH >= +0.30`), **or** (`H >= watch` & `time_to_bank_h <= 6.0`) | • **Extreme Urban (`is_urban_basin`):** (`rain_1h>=75` or `rain_24h>=200` or `rain_72h>=300`) & `api_7d>=120` & (`rain_1h>=25` or `forecast_6h>=30`)<br>• **Extreme Flash (`is_flash_flood`, incl. กาบัง):** same extreme rain & `api_7d>=120` & (`rain_1h>=30` or `forecast_6h>=25`)<br>• **Bang Lang Dam Critical:** `dam_spillway_active` & (`water_stage_level>=2` or `inflow_daily>=90`) |
+| **3** | `mid <= H < high`, **or** (`watch <= H < mid` & `dH >= +0.15`), **or** (`H >= watch` & `time_to_bank_h <= 24.0`) | • **Bang Lang Spillway Active** (`spilled > 0`, downstream 2–12h)<br>• **Heavy Urban (`is_urban_basin`):** (`rain_1h>=45` or `rain_24h>=140` or `rain_72h>=240`) & (`api_7d>=90` or `forecast_6h>=30` or `rain_1h>=55`)<br>• **Flash Flood:** (`R>=0.65` & (`api_7d>=90` or `F>=0.50` or `C>=0.60`)) or `R>=0.85` |
+| **2** | `watch <= H < mid` (sideway / falling / slow rise) | • **Dam Elevated:** `storage>=75%` or `released>=12` or `inflow>=50` (`D>=0.45`)<br>• **Flash/Wet-Soil Watch:** `is_flash_flood` & (`R>=0.65` or `C>=0.60` or (`api_7d>=126` & `R>=0.45`)) |
+| **1** | `H < watch` (`sit` in `{1,2,3,None}`; `sit==4` Lv 2 fallback only for unbanked gauges) | No qualifying triggers |
 
-- **Final Basin/Station Level:** `level = max(water_stage_level, agency_overflow_level, early_warning_level)`
-- **Hysteresis & Cooldown:** Preserve **3-hour Hysteresis** and **30-minute Cooldown** end-to-end (Python `notify_fcm.py` & Dart `AlertEngine`).
+- **Hysteresis & Cooldown:** **3-hour Hysteresis** & **30-minute Cooldown** end-to-end (`notify_fcm.py` & `AlertEngine`).
 
 ---
 
-## 3. Layer 2 — Local Terrain Exposure Engine (3 Zones across 449 Villages & Map DEM)
+## 3. Layer 2 — Local Terrain Exposure Matrix (Zone A / B / C · 449 Villages & DEM)
 
-### 3.1 Eliminating Backswamp Confusion & River Slope Trap
-Each of the 449 villages (and any user GPS/manual map pin) is classified into one of **3 permanent Terrain Exposure Zones** using **near-bank anchoring (`<= 5 km` of a verified riverine station in the same amphoe)** + **Tambon Valley-Floor relative elevation (`el - min_tambon_village_elev`)** for mountain/distant-downstream areas:
+Near-bank anchoring (`<= 5 km` of verified riverine station in same amphoe) + Tambon Valley-Floor relative elevation (`el - min_tambon_village_elev`):
+- **Zone A (100 villages — Lowland / Backswamp / Valley Floor):** `elev <= bank + 1.5 m` (≤5 km) or `rel_height <= 5.0 m` (e.g., Sateng backswamp `14–18 m`: เวฬุวัน, บ้านร่ม, จารูพัฒนา, คูหามุข, สันติสุข)
+- **Zone B (66 villages — Floodplain Fringe):** `bank + 1.5 < elev <= bank + 5.0 m` or `5.0 < rel_height <= 15.0 m` (e.g., ตลาดเก่าซอย 8, หลังวัดเมืองยะลา, ห้าแยกกำปงบาโงย, จารูนอก `19–22 m`)
+- **Zone C (283 villages — High Ground / Hills):** Above Zone B
 
-- **Zone A (Lowland / Backswamp / Valley Floor — 100 villages across all 8 amphoes):**
-  - Near riverine station (`<= 5 km`): `elev <= bank + 1.5 m` (captures Sateng backswamp communities `14–18 m` like เวฬุวัน, บ้านร่ม, จารูพัฒนา, คูหามุข, สันติสุข)
-  - Distant / mountain tambons: `elev - min_tambon_elev <= 5.0 m` (captures valley floor in every tambon of Betong, Than To, Kabang, Krong Pinang, Yaha, Bannang Sata, Raman)
-- **Zone B (Floodplain Fringe — 66 villages across Yala):**
-  - Near riverine station (`<= 5 km`): `bank + 1.5 m < elev <= bank + 5.0 m` (captures ตลาดเก่าซอย 8, หลังวัดเมืองยะลา, ห้าแยกกำปงบาโงย, จารูนอก `19–22 m`)
-  - Distant / mountain tambons: `5.0 m < elev - min_tambon_elev <= 15.0 m`
-- **Zone C (High Ground / Hills — 283 villages across Yala):**
-  - Above Zone B thresholds (river overflow cannot reach)
-
-### 3.2 Unified Basin Hazard × Terrain Exposure Matrix
-
-| Basin/Amphoe Hazard Level (Layer 1) | **Zone A** (Lowland / Backswamp) | **Zone B** (Floodplain Fringe) | **Zone C** (High Ground — Option ก) |
+| Basin Level (Layer 1) | Zone A | Zone B | Zone C (Option ก) |
 |---:|---|---|---|
-| **1 — ปกติ** | **1 — ปกติ** | **1 — ปกติ** | **1 — ปกติ** |
-| **2 — เฝ้าระวัง** | **2 — เฝ้าระวัง** | **1 — ปกติ** | **1 — ปกติ** |
-| **3 — เตือนภัย** | **3 — เตือนภัย** | **2 — เฝ้าระวัง** | **1 — ปกติ** + advisory note |
-| **4 — เตือนภัยสูง** | **4 — เตือนภัยสูง** *(proactive before flood!)* | **3 — เตือนภัย** | **1 — ปกติ** + road/utility advisory note |
-| **5 — อันตราย** | **5 — อันตราย** *(flooding now — evacuate!)* | **4 — เตือนภัยสูง** *(adjacent area at Danger!)* → escalates to **5 — อันตราย** if `overflow_depth_m >= rel_height_B` | **1 — ปกติ** + *"บ้านคุณอยู่สูงพ้นระดับน้ำแม่น้ำ แต่พื้นที่ลุ่มในอำเภออยู่ระดับอันตราย — ระวังเส้นทางสัญจร/ไฟฟ้า-ประปา"* |
+| **1** | 1 | 1 | 1 |
+| **2** | 2 | 1 | 1 |
+| **3** | 3 | 2 | 1 + advisory note |
+| **4** | 4 *(proactive)* | 3 | 1 + road/utility advisory *(+ hillside/landslide note in steep amphoes)* |
+| **5** | **5** *(evacuate)* | **4** → **5** if `overflow_depth_m >= rel_height_B` | 1 + *"บ้านคุณอยู่สูงพ้นระดับน้ำแม่น้ำ แต่พื้นที่ลุ่มในอำเภออยู่ระดับอันตราย — ระวังเส้นทางสัญจร/ไฟฟ้า-ประปา"* |
 
-*(Note: For Zone C inside steep mountain amphoes during Flash Flood Lv 4, display Lv 1 river-safe status PLUS a hillside runoff / landslide caution note.)*
-
-### 3.3 Map DEM Layer Alignment
-- Replace legacy `elevationGradientColor()` thresholds (`margin <= 0.5 / 2.5 / 6 / 12 m`) with the exact **Zone A / B / C × Basin Hazard Matrix**:
-  - When `Basin Level == 1`: all terrain bands render in calm topographic green shades (no red/orange/amber false alarms).
-  - As `Basin Level` rises (`2 → 3 → 4 → 5`): **Zone A** shifts color first (`amber → orange → coral red → deep red`), **Zone B** follows one tier behind (turning coral red `Lv 4` when Zone A hits `Lv 5`), and **Zone C** remains safe green.
-
----
-
-## 4. Planned Implementation Scope (Awaiting Gate 2 Approval)
-1. **Registry & Terrain Precomputation:** Update `backend/registry/stations.yaml` (`PAT002 watch=13.30`, `FOP045 datum_unverified=true`) and annotate all 449 villages in `backend/registry/yala_villages.json` (+ `mobile/app/assets/geo/yala_villages.json`) and `yala_elevation_zones.geojson` with `exposure_zone` (`A`/`B`/`C`) & `tambon_floor_msl`.
-2. **Backend (`formula_version = 5`):** Implement `compute_alert_v5` in `backend/pipeline.py`, update `notify_fcm.py` & snapshot sync (`backend/output/` + `mobile/app/assets/snapshots/`).
-3. **Mobile App (100% Parity):** Implement `AlertEngine.assessV5`, update `AppConfig` (`formulaVersion = 5`, `PAT002 watch = 13.30`, `unverifiedDatumStations = {'FOP045'}`), replace `AlertProvider.elevationFloodLevel` & `elevationGradientColor` with the Unified Zone A/B/C Matrix, and update 4-language copy in `AppStrings` (matching the Founder's exact 5-level definitions + Zone C Option ก advisory notes).
-4. **Tests & Independent QA:** Full Python ↔ Dart parity test vectors (`TV5-1`..`TV5-16`) + Independent QA Audit `PASS` before Gate 3.
+- **Map DEM Alignment:** Basin Lv 1 always renders calm green; as Basin Lv rises (`2→5`), Zone A shifts first (`amber→orange→coral→deep red`), Zone B follows one tier behind, Zone C stays green.
+- **Verification:** Python↔Dart parity `TV5-1..TV5-16` + Backtest 2567–2568 (`POD=1.00 / FAR=0.00 / CSI=1.00`) + Independent QA `PASS`/`GO`.
