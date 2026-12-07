@@ -5,6 +5,9 @@ on:
     - cron: "*/10 * * * *"   # ทุก 10 นาที (ตรงรอบ สสน./พพภ.)
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: yala-flood-data-pipeline
   cancel-in-progress: false
@@ -14,8 +17,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
           cache: pip
@@ -64,15 +67,6 @@ jobs:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
         run: python backend/publish_supabase.py --snapshot-dir backend/output
-      - name: Restore FCM Cooldown State Cache
-        if: steps.config.outputs.has_firebase == 'true'
-        uses: actions/cache@v4
-        with:
-          path: backend/output/fcm_state.json
-          key: fcm-state-${{ github.run_id }}
-          restore-keys: |
-            fcm-state-
-          save-always: true
       - name: Dispatch FCM Topic Push Alerts (when Firebase secret configured)
         if: steps.config.outputs.has_firebase == 'true'
         env:
@@ -86,12 +80,13 @@ jobs:
           OPS_HEARTBEAT_URL: ${{ secrets.OPS_HEARTBEAT_URL }}
           OPS_ALERT_WEBHOOK_URL: ${{ secrets.OPS_ALERT_WEBHOOK_URL }}
         run: python backend/pipeline.py --ping-heartbeat
-      - name: Upload snapshot artifacts
-        if: success()
+      - name: Upload failure diagnostic snapshot artifacts
+        if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: yala-flood-snapshot-${{ github.run_id }}
+          name: yala-flood-failed-snapshot-${{ github.run_id }}
           path: |
             backend/output/latest.json
             backend/output/manifest.json
-          retention-days: 7
+          if-no-files-found: ignore
+          retention-days: 3
