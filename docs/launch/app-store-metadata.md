@@ -1,6 +1,6 @@
 # App Store Connect Metadata & Review Submission Kit (`Yala Flood Alert`)
 
-Copy-paste ready metadata สำหรับส่งแอป **แจ้งเตือนน้ำท่วมยะลา (`Yala Flood Alert`)** ขึ้น Apple App Store (พร้อมคำตอบครบ 6 ข้อตาม Guideline 2.1 · ปัจจุบัน TestFlight ล่าสุด **`1.0.3 (Build 14)`**)
+Copy-paste ready metadata สำหรับส่งแอป **แจ้งเตือนน้ำท่วมยะลา (`Yala Flood Alert`)** ขึ้น Apple App Store (พร้อมคำตอบครบ 6 ข้อตาม Guideline 2.1 · เวอร์ชันเป้าหมาย **`1.0.4`** · ตรวจเลข Build/สถานะจริงล่าสุดใน [`../tasks.md`](../tasks.md))
 
 ---
 
@@ -10,7 +10,7 @@ Copy-paste ready metadata สำหรับส่งแอป **แจ้งเ
 |---|---|
 | **App Name / Subtitle (Thai, ≤30)** | `แจ้งเตือนน้ำท่วมยะลา` / `แผนที่ระดับน้ำ-ฝน-เขื่อนบางลาง` |
 | **App Name / Subtitle (English, ≤30)** | `Yala Flood Alert` / `Early Flood Alerts for Yala` |
-| **Bundle ID / Latest TestFlight Build** | `net.yala.floodapp` · `1.0.3` (Build `14`) |
+| **Bundle ID / Target Version** | `net.yala.floodapp` · `1.0.4` *(ดู Build/สถานะจริงล่าสุดใน `docs/tasks.md`)* |
 | **Primary / Secondary Category** | `Weather` / `Utilities` |
 | **Pricing / Age Rating / Export Compliance** | **Free (฿0 / \$0 · Zero IAP/Ads)** · `4+` (0% UGC) · `No` (`ITSAppUsesNonExemptEncryption = false`) |
 | **Privacy Policy / Support URL** | `https://tokoshiope.github.io/yala-flood-watch/privacy.html` · `https://tokoshiope.github.io/yala-flood-watch/terms.html` |
@@ -64,7 +64,7 @@ Thank you for reviewing Yala Flood Alert (แจ้งเตือนน้ำ�
 
 1. Physical Device Screen Recording:
 - Video URL (physical iPhone, latest iOS): [PASTE VIDEO LINK HERE]
-- Shows launch from Home Screen across all 5 tabs: Map (Bang Lang Dam status, 15s home-district setup, local-only Family Watchlist up to 5 pins with offline voice briefing & 1-tap LINE/clipboard share card, 3-level district/subdistrict/village map on OpenStreetMap tiles with offline caching & toggleable DEM layer, optional When-In-Use GPS after in-app PDPA consent, and map pin comparison), Situation (24h hourly rain bar chart with % probability, district cards with pinning & full village-list detail screen), Water Stations (14 stations showing remaining-to-bank distance & interactive 24h/3d/7d chart), Emergency (disclaimer + verified phone/LINE/Facebook links, and OTA Evacuation Shelters with call-first buttons, historical confirmation dialog & Google Maps routing), and Settings (4-language switch, System/Light/Dark theme, offline Evacuation Guide, 1-5 alert guide, Large Text Mode, 1-tap data wipe).
+- Shows launch from Home Screen across all 4 tabs: Map (Bang Lang Dam status, calm "My Area Status" card, 15s home-district setup, local-only Family Watchlist up to 5 pins with offline voice briefing & 1-tap LINE/clipboard share card, 3-level district/subdistrict/village map on OpenStreetMap tiles with offline caching, offline vector fallback & toggleable DEM layer, optional When-In-Use GPS after in-app PDPA consent, and map pin comparison), Situation (segmented Districts & Water Stations view: 24h hourly rain bar chart with % probability, district cards with pinning & full village-list detail screen, plus 14 water stations showing remaining-to-bank distance & interactive 24h/3d/7d chart), Emergency (disclaimer + verified phone/LINE/Facebook links, and OTA Evacuation Shelters with call-first buttons, historical confirmation dialog & Google Maps routing), and Settings (4-language switch, System/Light/Dark theme, offline Evacuation Guide, 1-5 alert guide, Large Text Mode, 1-tap data wipe).
 - Accounts/Login/Deletion: None. One-tap local reset in Settings -> "Delete All My Data (PDPA)".
 - UGC: None — read-only public telemetry & emergency directory only.
 - Paid/IAP: None — 100% free forever, zero IAP, zero ads.
@@ -75,10 +75,10 @@ Thank you for reviewing Yala Flood Alert (แจ้งเตือนน้ำ�
 - Value: Unifies live water levels (remaining-to-bank & 7-day trends), Bang Lang Dam status, 24h rain forecasts, terrain flood mapping, multi-pin family watch, offline voice briefings, shelters, and verified hotlines in one offline-resilient, 4-language (TH/EN/ZH/MS) app with Large Text Mode.
 
 3. Setup & Testing Instructions:
-- No login, demo credentials, or sample files needed. All 5 tabs work immediately with CDN-first live + bundled offline data.
-- Switch to English: tap the top 15s setup banner or 5th tab ("ตั้งค่า") -> first dropdown ("ภาษา / Language") -> "🇬🇧 English".
+- No login, demo credentials, or sample files needed. All 4 tabs work immediately with CDN-first live + bundled offline data.
+- Switch to English: tap the top 15s setup banner or 4th tab ("ตั้งค่า") -> first dropdown ("ภาษา / Language") -> "🇬🇧 English".
 - Map: tap district polygons/chips to drill down; tap "+ Add" to test Family Watchlist, offline voice briefing, and 1-tap Share Card; long-press inside Yala to test pin elevation comparison.
-- Situation & Stations: tap any rain bar to inspect; tap any district for full village list; tap any station for the 7-day chart (24h/3d/7d).
+- Situation (Districts | Water Stations): tap any rain bar to inspect; tap any district for full village list; switch to the Water Stations segment and tap any station for the 7-day chart (24h/3d/7d).
 
 4. External Services & Platforms:
 - ThaiWater Public API v3 (HII — https://api-v3.thaiwater.net): Open data for 14 water stations, 7-day graphs, 87+ rain gauges, Bang Lang Dam.

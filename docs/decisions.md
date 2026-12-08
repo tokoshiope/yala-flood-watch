@@ -1,4 +1,4 @@
-# Decisions Log (Living File · `DEC-001`–`DEC-028`)
+# Decisions Log (Living File · `DEC-001`–`DEC-030`)
 
 > บันทึกการตัดสินใจทุกข้อตามลำดับ (`AGENTS.md §1`) · สำหรับรายละเอียดเต็มของสูตร/สถาปัตยกรรมดู `docs/01`–`04` และ `docs/specs/`
 
@@ -91,5 +91,5 @@
 ## `DEC-029` — `v1.0.4` Batch 1–3: Egress/Perf, Localized Anti-Fatigue Push (`th/ms/en/zh`), 4-Tab Simplicity & Offline Resilience (2026-12-08 · Gate 1 Approved · Post-`1.0.3` Public Release)
 - **ตัดสินใจ:** หลังปล่อย `1.0.3 (14)` เป็น public แล้ว อนุมัติยกระดับ 3 กลุ่มพร้อมกันโดยคง `formula_version = 5` & 0% UGC / `Data Not Collected`: (1) **Batch 1:** Manifest hash short-circuit (0 snapshot GETs เมื่อ hash ตรง ลด Egress Shared Supabase #2) + Isolate `_runCompute` + Lazy GeoJSON (53 KB cold start + non-blocking hydration สำหรับหมุด/ครอบครัว/Lv ≥ 2) + แบนเนอร์เตือนข้อมูลเก่า `>2 ชม.` ครบ 4 ภาษา; (2) **Batch 2:** Push 4 ภาษา (`th` คง topic เดิม backward-compatible 100% กับ `1.0.3`, เพิ่ม `_ms`/`_en`/`_zh` + คงกฎ กฟภ. `LL-017` ครบ 4 ภาษา) + Anti-Fatigue Cooldown (`3 ชม.` สำหรับ Lv 2–3 เดิม, `30 นาที` สำหรับ Lv 4–5 เดิม, แจ้งทันทีเมื่อระดับเพิ่ม); (3) **Batch 3:** ยุบ 5→4 แท็บ (`แผนที่ · สถานการณ์ [อำเภอ|สถานีน้ำ] · ฉุกเฉิน · ตั้งค่า` + คง `yalaflood://stations`) + การ์ดสงบ `"สถานะพื้นที่ฉัน"` + OSM HTTP 429/503 polite backoff + แผนที่เวกเตอร์ออฟไลน์ + Anti-Thundering-Herd backoff · **อ้างอิง:** [`specs/spec-v1-0-4-ux-perf-push-resilience.md`](specs/spec-v1-0-4-ux-perf-push-resilience.md), `LL-023`
 
-## `DEC-029` — Cross-App Tooling & CI Alignment (2026-12-08 · Approved by Founder · Makubex Standards v3.2)
+## `DEC-030` — Cross-App Tooling & CI Alignment (2026-12-08 · Approved by Founder · Makubex Standards v3.2)
 - **ตัดสินใจ:** ยกระดับ `ci.yml` เพิ่ม `python3 -m compileall -q` ก่อน `pytest` ให้สอดคล้องกับ 4-Gate CI Matrix กลาง (`playbooks/engineering-standards.md §11`), ล้างแคช `.DS_Store`/`.pytest_cache`, และยืนยันคง Flutter + `pytest` เป็น Intentional Divergence ตามโดเมน Life-Safety · **กระทบ:** `.github/workflows/ci.yml`, `../../playbooks/engineering-standards.md`
