@@ -268,12 +268,15 @@ void main() {
       expect(offlineNetworkCalls, 0);
     });
 
-    test('AppConfig uses OpenStreetMap primary tiles, cache v2 subdir, and appVersion 1.0.3', () {
+    test('AppConfig uses OpenStreetMap primary tiles, cache v2 subdir, and appVersion synced with pubspec.yaml', () {
       expect(AppConfig.mapTileUrl(isDark: false), 'https://tile.openstreetmap.org/{z}/{x}/{y}.png');
       expect(AppConfig.mapTileUrl(isDark: true), 'https://tile.openstreetmap.org/{z}/{x}/{y}.png');
       expect(AppConfig.mapTileAttribution, '© OpenStreetMap contributors · Yala 8 Districts');
       expect(AppConfig.tileUserAgent, 'YalaFloodAlert/1.0 (net.yala.floodapp)');
-      expect(AppConfig.appVersion, '1.0.3');
+      final pubspec = File('pubspec.yaml').readAsStringSync();
+      final match = RegExp(r'^version:\s*([0-9]+\.[0-9]+\.[0-9]+)', multiLine: true).firstMatch(pubspec);
+      expect(match, isNotNull);
+      expect(AppConfig.appVersion, match!.group(1));
       expect(CachingTileProvider.defaultCacheSubdir, 'yala_map_tiles_v2');
       expect(CachingTileProvider.legacyCacheSubdir, 'yala_map_tiles_v1');
     });
