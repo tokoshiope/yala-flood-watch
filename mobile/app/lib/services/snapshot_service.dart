@@ -12,6 +12,67 @@ import 'package:yala_flood_app/services/disk_cache_stub.dart'
     if (dart.library.io) 'package:yala_flood_app/services/disk_cache_io.dart' as disk;
 import 'package:yala_flood_app/services/sha256_util.dart';
 
+/// Result of verifying raw SHA-256 and decoding snapshot JSON in a background isolate.
+class _DecodedSnapshotResult {
+  const _DecodedSnapshotResult({
+    required this.rawText,
+    required this.decoded,
+    required this.rawSha256Matched,
+  });
+
+  final String rawText;
+  final Map<String, dynamic>? decoded;
+  final bool rawSha256Matched;
+}
+
+/// Top-level isolate worker: verifies raw-byte SHA-256 (when expected) and decodes UTF-8 JSON.
+_DecodedSnapshotResult _verifyAndDecodeSnapshotBytes(
+  ({Uint8List bytes, String expectedRawSha256}) args,
+) {
+  if (args.expectedRawSha256.isNotEmpty) {
+    final actual = sha256Hex(args.bytes);
+    if (actual != args.expectedRawSha256.toLowerCase()) {
+      return const _DecodedSnapshotResult(
+        rawText: '',
+        decoded: null,
+        rawSha256Matched: false,
+      );
+    }
+  }
+  final text = utf8.decode(args.bytes);
+  final decoded = jsonDecode(text);
+  return _DecodedSnapshotResult(
+    rawText: text,
+    decoded: decoded is Map<String, dynamic> ? decoded : null,
+    rawSha256Matched: true,
+  );
+}
+
+/// Top-level isolate worker: verifies cached snapshot text against optional raw SHA-256
+/// and always decodes JSON so anti-rollback can inspect `generated_at` even on hash mismatch.
+_DecodedSnapshotResult _verifyAndDecodeCachedText(
+  ({String rawText, String expectedRawSha256}) args,
+) {
+  var rawSha256Matched = true;
+  if (args.expectedRawSha256.isNotEmpty) {
+    final actual = sha256Hex(Uint8List.fromList(utf8.encode(args.rawText)));
+    rawSha256Matched = actual == args.expectedRawSha256.toLowerCase();
+  }
+  final decoded = jsonDecode(args.rawText);
+  return _DecodedSnapshotResult(
+    rawText: args.rawText,
+    decoded: decoded is Map<String, dynamic> ? decoded : null,
+    rawSha256Matched: rawSha256Matched,
+  );
+}
+
+/// Top-level isolate worker: decodes yala_amphoes.geojson ONCE and extracts both
+/// the 8 amphoe boundaries and the Provincial Hall coordinate.
+({List<AmphoeBoundary> boundaries, ProvinceOffice? provinceOffice})
+    _parseAmphoesAndOfficeTopLevel(String rawJson) {
+  return SnapshotService.parseAmphoesAndOffice(rawJson);
+}
+
 /// Phase 2+ Cloud Bridge (CDN-First + Disk Cache + Isolate Parsing):
 /// - โหลด Snapshot รวม 5 ฐานข้อมูล (รวมสถานี 14 แห่ง + ศูนย์พักพิง OTA) จาก Supabase CDN พร้อมตรวจ manifest.json SHA-256 แบบ Fail-Closed
 /// - เก็บแคชลงไฟล์ดิสก์แทน SharedPreferences/NSUserDefaults เพื่อลดแรมตอนเปิดแอป (รองรับ Web & fallback สำหรับ unit tests)
@@ -40,6 +101,15 @@ class SnapshotService {
   final String? _cdnBaseUrlOverride;
   final Object? _diskCacheFile;
   final bool _useDiskCache;
+
+  /// Runs heavy parsing/hashing on a background isolate in production (`compute`),
+  /// while running directly under `FLUTTER_TEST` so fake-async `testWidgets` never deadlocks.
+  static Future<R> _runCompute<Q, R>(ComputeCallback<Q, R> callback, Q message) {
+    if (kIsWeb || disk.isFlutterTestEnv) {
+      return Future<R>.value(callback(message));
+    }
+    return compute(callback, message);
+  }
 
   bool get hasCdnConfigured {
     final latestUri = Uri.tryParse(_latestUrl);
@@ -212,6 +282,44 @@ class SnapshotService {
       final expectedHash = manDecoded['content_hash']?.toString() ?? '';
       final expectedRawSha256 = manDecoded['snapshot_sha256']?.toString().trim() ?? '';
 
+      // Short-circuit: if local valid cached snapshot already matches manifest hash
+      // (and raw SHA-256 when provided), skip downloading ~329 KB snapshot JSON.
+      // Offloaded to background isolate via `_runCompute` to keep UI thread jank-free.
+      final cachedRaw = await _readCachedRaw();
+      Map<String, dynamic>? validCachedDecoded;
+      if (cachedRaw != null && cachedRaw.isNotEmpty) {
+        try {
+          final cachedResult = await _runCompute(
+            _verifyAndDecodeCachedText,
+            (
+              rawText: cachedRaw,
+              expectedRawSha256: expectedRawSha256,
+            ),
+          );
+          final decoded = cachedResult.decoded;
+          if (decoded != null && isValidYalaSnapshot(decoded)) {
+            validCachedDecoded = decoded;
+            if (expectedHash.isNotEmpty &&
+                cachedResult.rawSha256Matched &&
+                isValidYalaSnapshot(
+                  decoded,
+                  expectedManifestHash: expectedHash,
+                )) {
+              final cachedParsed = FloodSnapshot.fromJson(
+                decoded,
+                sourceLabel: 'Supabase CDN (5 Sources)',
+              );
+              if (cachedParsed.amphoes.length == 8 &&
+                  cachedParsed.generatedAt != null) {
+                return cachedParsed;
+              }
+            }
+          }
+        } catch (_) {
+          // Ignore corrupted old cache and continue to remote download
+        }
+      }
+
       // Resolve immutable snapshot pointer from manifest.json when valid
       String? pointerPath = manDecoded['snapshot_path']?.toString().trim();
       if ((pointerPath == null || pointerPath.isEmpty) &&
@@ -239,17 +347,18 @@ class SnapshotService {
           .timeout(AppConfig.networkTimeout);
       if (snapResp.statusCode != 200) return null;
 
-      // Verify actual SHA-256 digest of downloaded bytes before decoding or caching
-      if (expectedRawSha256.isNotEmpty) {
-        final actualRawSha256 = sha256Hex(snapResp.bodyBytes);
-        if (actualRawSha256 != expectedRawSha256.toLowerCase()) {
-          return null;
-        }
-      }
-
-      final snapText = utf8.decode(snapResp.bodyBytes);
-      final snapDecoded = jsonDecode(snapText);
-      if (snapDecoded is! Map<String, dynamic>) return null;
+      // Offload raw-byte SHA-256 verification + UTF-8 decode + JSON parse to background isolate
+      final decodedResult = await _runCompute(
+        _verifyAndDecodeSnapshotBytes,
+        (
+          bytes: snapResp.bodyBytes,
+          expectedRawSha256: expectedRawSha256,
+        ),
+      );
+      if (!decodedResult.rawSha256Matched) return null;
+      final snapDecoded = decodedResult.decoded;
+      if (snapDecoded == null) return null;
+      final snapText = decodedResult.rawText;
 
       if (!isValidYalaSnapshot(
         snapDecoded,
@@ -266,20 +375,15 @@ class SnapshotService {
       if (parsed.amphoes.length != 8 || parsed.generatedAt == null) return null;
 
       // Anti-rollback guard: never overwrite a strictly newer valid cached snapshot with an older one
-      final cachedRaw = await _readCachedRaw();
-      if (cachedRaw != null && cachedRaw.isNotEmpty) {
+      if (validCachedDecoded != null) {
         try {
-          final cachedDecoded = jsonDecode(cachedRaw);
-          if (cachedDecoded is Map<String, dynamic> &&
-              isValidYalaSnapshot(cachedDecoded)) {
-            final cachedParsed = FloodSnapshot.fromJson(
-              cachedDecoded,
-              sourceLabel: 'Cached 5-Source Snapshot',
-            );
-            if (cachedParsed.generatedAt != null &&
-                parsed.generatedAt!.isBefore(cachedParsed.generatedAt!)) {
-              return null;
-            }
+          final cachedParsed = FloodSnapshot.fromJson(
+            validCachedDecoded,
+            sourceLabel: 'Cached 5-Source Snapshot',
+          );
+          if (cachedParsed.generatedAt != null &&
+              parsed.generatedAt!.isBefore(cachedParsed.generatedAt!)) {
+            return null;
           }
         } catch (_) {
           // Ignore corrupted old cache
@@ -314,11 +418,22 @@ class SnapshotService {
     _client.close();
   }
 
+  /// โหลดขอบเขต 8 อำเภอ + พิกัดศาลากลางจังหวัดยะลาจากการอ่าน yala_amphoes.geojson เพียงครั้งเดียว
+  Future<({List<AmphoeBoundary> boundaries, ProvinceOffice? provinceOffice})>
+      loadYalaAmphoesAndOffice() async {
+    try {
+      final raw = await rootBundle.loadString(AppConfig.bundledGeoJsonAsset);
+      return await _runCompute(_parseAmphoesAndOfficeTopLevel, raw);
+    } on Exception {
+      return (boundaries: const <AmphoeBoundary>[], provinceOffice: null);
+    }
+  }
+
   /// โหลดขอบเขต GeoJSON จริงของทั้ง 8 อำเภอ จ.ยะลา (parse บน Background Isolate ลด Main-Thread jank)
   Future<List<AmphoeBoundary>> loadYalaBoundaries() async {
     try {
       final raw = await rootBundle.loadString(AppConfig.bundledGeoJsonAsset);
-      return await compute(parseGeoJsonBoundaries, raw);
+      return await _runCompute(parseGeoJsonBoundaries, raw);
     } on Exception {
       return const <AmphoeBoundary>[];
     }
@@ -338,7 +453,7 @@ class SnapshotService {
   Future<List<SubdistrictBoundary>> loadYalaSubdistricts() async {
     try {
       final raw = await rootBundle.loadString(AppConfig.bundledSubdistrictsAsset);
-      return await compute(parseGeoJsonSubdistricts, raw);
+      return await _runCompute(parseGeoJsonSubdistricts, raw);
     } on Exception {
       return const <SubdistrictBoundary>[];
     }
@@ -348,7 +463,7 @@ class SnapshotService {
   Future<List<VillagePoint>> loadYalaVillages() async {
     try {
       final raw = await rootBundle.loadString(AppConfig.bundledVillagesAsset);
-      return await compute(parseVillagesJson, raw);
+      return await _runCompute(parseVillagesJson, raw);
     } on Exception {
       return const <VillagePoint>[];
     }
@@ -358,7 +473,7 @@ class SnapshotService {
   Future<List<ElevationBandZone>> loadElevationZones() async {
     try {
       final raw = await rootBundle.loadString(AppConfig.bundledElevationZonesAsset);
-      return await compute(parseElevationZones, raw);
+      return await _runCompute(parseElevationZones, raw);
     } on Exception {
       return const <ElevationBandZone>[];
     }
@@ -368,7 +483,7 @@ class SnapshotService {
   Future<List<VillageZoneBoundary>> loadVillageZones() async {
     try {
       final raw = await rootBundle.loadString(AppConfig.bundledVillageZonesAsset);
-      return await compute(parseVillageZones, raw);
+      return await _runCompute(parseVillageZones, raw);
     } on Exception {
       return const <VillageZoneBoundary>[];
     }
@@ -378,7 +493,7 @@ class SnapshotService {
   Future<DemElevationGrid?> loadDemGrid() async {
     try {
       final raw = await rootBundle.loadString(AppConfig.bundledDemGridAsset);
-      return await compute(parseDemGrid, raw);
+      return await _runCompute(parseDemGrid, raw);
     } on Exception {
       return null;
     }
@@ -584,9 +699,27 @@ class SnapshotService {
         .toList();
   }
 
+  static ({List<AmphoeBoundary> boundaries, ProvinceOffice? provinceOffice})
+      parseAmphoesAndOffice(String rawJson) {
+    final decoded = jsonDecode(rawJson);
+    if (decoded is! Map<String, dynamic>) {
+      return (boundaries: const <AmphoeBoundary>[], provinceOffice: null);
+    }
+    return (
+      boundaries: _parseBoundariesFromDecoded(decoded),
+      provinceOffice: _parseProvinceOfficeFromDecoded(decoded),
+    );
+  }
+
   static List<AmphoeBoundary> parseGeoJsonBoundaries(String rawJson) {
     final decoded = jsonDecode(rawJson);
     if (decoded is! Map<String, dynamic>) return const <AmphoeBoundary>[];
+    return _parseBoundariesFromDecoded(decoded);
+  }
+
+  static List<AmphoeBoundary> _parseBoundariesFromDecoded(
+    Map<String, dynamic> decoded,
+  ) {
     final features = decoded['features'];
     if (features is! List) return const <AmphoeBoundary>[];
 
@@ -637,6 +770,12 @@ class SnapshotService {
   static ProvinceOffice? parseProvinceOffice(String rawJson) {
     final decoded = jsonDecode(rawJson);
     if (decoded is! Map<String, dynamic>) return null;
+    return _parseProvinceOfficeFromDecoded(decoded);
+  }
+
+  static ProvinceOffice? _parseProvinceOfficeFromDecoded(
+    Map<String, dynamic> decoded,
+  ) {
     final po = decoded['province_office'];
     if (po is! Map) return null;
     final lat = (po['lat'] as num?)?.toDouble();

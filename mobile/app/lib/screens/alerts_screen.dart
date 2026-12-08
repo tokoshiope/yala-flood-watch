@@ -10,30 +10,54 @@ import 'package:yala_flood_app/models/risk_level.dart';
 import 'package:yala_flood_app/models/station.dart';
 import 'package:yala_flood_app/screens/amphoe_detail_screen.dart';
 import 'package:yala_flood_app/screens/station_detail_screen.dart';
+import 'package:yala_flood_app/screens/stations_screen.dart';
 import 'package:yala_flood_app/state/alert_provider.dart';
 import 'package:yala_flood_app/widgets/flood_status_widgets.dart';
 import 'package:yala_flood_app/widgets/risk_badge.dart';
 
 typedef SituationScreen = AlertsScreen;
 
-/// แท็บที่ 2 "สถานการณ์":
-/// 1) CriticalAlertStrip (Lv 4–5 แสดงบนสุดเสมอ ห้ามถูกบังด้วยการปักหมุด — LL-019)
-/// 2) แบนเนอร์ Offline (ถ้าออฟไลน์)
-/// 3) หมวด "ที่ปักหมุดไว้" (#5) แสดงการ์ดอำเภอ/สถานีที่ปักหมุดแบบกระชับ
-/// 4) กราฟพยากรณ์ฝนรายชั่วโมงแนว iOS Weather (ไม่ซ่อนเงียบเมื่อข้อมูลว่าง + แสดงป้ายแคชล่าสุด)
-/// 5) ประกาศแจ้งเตือนล่าสุด
-/// 6) สถานการณ์รายอำเภอ (8 อำเภอ) พร้อม Smart Collapse (#6) และแตะดูรายละเอียดทุกตำบล/หมู่บ้าน (#11)
+/// เซกเมนต์ในแท็บ "สถานการณ์": สถานการณ์อำเภอ (ค่าเริ่มต้น) หรือ สถานีน้ำ 14 แห่ง
+enum StatusSegment { districts, stations }
+
+/// แท็บที่ 2 "สถานการณ์" (รวมสถานการณ์รายอำเภอ + สถานีวัดระดับน้ำ 14 แห่งในหน้าเดียวผ่าน SegmentedButton):
+/// 1) แบนเนอร์ความปลอดภัยเมื่อข้อมูลเก่าเกิน 2 ชั่วโมง (>2h Stale-Data Safety Banner)
+/// 2) CriticalAlertStrip (Lv 4–5 แสดงบนสุดเสมอ ห้ามถูกบังด้วยการปักหมุด — LL-019)
+/// 3) แบนเนอร์ Offline (ถ้าออฟไลน์)
+/// 4) หมวด "ที่ปักหมุดไว้" (#5) แสดงการ์ดอำเภอ/สถานีที่ปักหมุดแบบกระชับ
+/// 5) กราฟพยากรณ์ฝนรายชั่วโมงแนว iOS Weather (ไม่ซ่อนเงียบเมื่อข้อมูลว่าง + แสดงป้ายแคชล่าสุด)
+/// 6) ประกาศแจ้งเตือนล่าสุด + สถานการณ์รายอำเภอ (8 อำเภอ) หรือสถานีน้ำ 14 แห่ง
 class AlertsScreen extends StatefulWidget {
-  const AlertsScreen({super.key});
+  const AlertsScreen({
+    super.key,
+    this.initialSegment = StatusSegment.districts,
+  });
+
+  final StatusSegment initialSegment;
 
   @override
   State<AlertsScreen> createState() => _AlertsScreenState();
 }
 
 class _AlertsScreenState extends State<AlertsScreen> {
+  late StatusSegment _segment;
   bool _rainDrawerOpen = true;
   String? _selectedRainAmphoe;
   bool? _normalAmphoesExpandedOverride;
+
+  @override
+  void initState() {
+    super.initState();
+    _segment = widget.initialSegment;
+  }
+
+  @override
+  void didUpdateWidget(covariant AlertsScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.initialSegment != widget.initialSegment) {
+      _segment = widget.initialSegment;
+    }
+  }
 
   AmphoeForecastSummary? _focusAmphoeForecast(AlertProvider provider) {
     final snap = provider.snapshot;
@@ -168,9 +192,13 @@ class _AlertsScreenState extends State<AlertsScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: Text(strings.get('info_title')),
+        title: Text(
+          _segment == StatusSegment.stations
+              ? strings.get('stations_title')
+              : strings.get('info_title'),
+        ),
         actions: [
-          if (provider.alerts.isNotEmpty)
+          if (_segment == StatusSegment.districts && provider.alerts.isNotEmpty)
             TextButton.icon(
               onPressed: provider.markAllAlertsRead,
               icon: const Icon(Icons.done_all, size: 18),
@@ -185,27 +213,80 @@ class _AlertsScreenState extends State<AlertsScreen> {
           ),
         ],
       ),
-      body: ListView(
-        padding: const EdgeInsets.fromLTRB(12, 8, 12, 28),
+      body: Column(
         children: [
-          // 1. Life-Safety Critical Strip (Lv 4–5 always on top)
-          if (hasCritical) ...[
-            CriticalAlertStrip(
-              criticalAmphoes: criticalAmphoes,
-              criticalStations: criticalStations,
+          if (provider.isSnapshotAged && provider.snapshotAge != null)
+            StaleDataSafetyBanner(
               strings: strings,
-              onTapAmphoe: (amp) => _openAmphoeDetail(context, amp.amphoeTh),
-              onTapStation: (st) => _openStationDetail(context, provider, st),
+              age: provider.snapshotAge!,
+              compact: true,
             ),
-            const SizedBox(height: 10),
-          ],
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+            child: SizedBox(
+              width: double.infinity,
+              child: SegmentedButton<StatusSegment>(
+                key: const Key('status_segment_control'),
+                showSelectedIcon: false,
+                segments: [
+                  ButtonSegment<StatusSegment>(
+                    value: StatusSegment.districts,
+                    icon: const Icon(Icons.location_city_outlined, size: 17),
+                    label: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        strings.get('status_seg_districts'),
+                        maxLines: 1,
+                      ),
+                    ),
+                  ),
+                  ButtonSegment<StatusSegment>(
+                    value: StatusSegment.stations,
+                    icon: const Icon(Icons.water_outlined, size: 17),
+                    label: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        strings.get('status_seg_stations'),
+                        maxLines: 1,
+                      ),
+                    ),
+                  ),
+                ],
+                selected: <StatusSegment>{_segment},
+                onSelectionChanged: (sel) {
+                  if (sel.isNotEmpty) {
+                    setState(() => _segment = sel.first);
+                  }
+                },
+              ),
+            ),
+          ),
+          Expanded(
+            child: _segment == StatusSegment.stations
+                ? const StationsScreen(embedded: true)
+                : ListView(
+                    padding: const EdgeInsets.fromLTRB(12, 6, 12, 28),
+                    children: [
+                      // 1. Life-Safety Critical Strip (Lv 4–5 always on top)
+                      if (hasCritical) ...[
+                        CriticalAlertStrip(
+                          criticalAmphoes: criticalAmphoes,
+                          criticalStations: criticalStations,
+                          strings: strings,
+                          onTapAmphoe: (amp) =>
+                              _openAmphoeDetail(context, amp.amphoeTh),
+                          onTapStation: (st) =>
+                              _openStationDetail(context, provider, st),
+                        ),
+                        const SizedBox(height: 10),
+                      ],
 
-          // 2. แบนเนอร์ Offline
-          if (provider.isOffline)
-            OfflineStatusBanner(
-              strings: strings,
-              lastUpdated: provider.lastUpdated,
-            ),
+                      // 2. แบนเนอร์ Offline
+                      if (provider.isOffline)
+                        OfflineStatusBanner(
+                          strings: strings,
+                          lastUpdated: provider.lastUpdated,
+                        ),
 
           // 3. หมวด "ที่ปักหมุดไว้" (#5)
           if (hasPinned) ...[
@@ -366,6 +447,9 @@ class _AlertsScreenState extends State<AlertsScreen> {
                   ),
             ],
           ],
+        ],
+      ),
+          ),
         ],
       ),
     );

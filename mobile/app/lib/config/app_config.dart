@@ -9,7 +9,7 @@ class AppConfig {
   static const String appName = 'แจ้งเตือนน้ำท่วมยะลา';
   static const String appNameEn = 'Yala Flood Alert';
   static const String packageName = 'net.yala.floodapp';
-  static const String appVersion = '1.0.3';
+  static const String appVersion = '1.0.4';
   static const int formulaVersion = 5;
 
   // ── จังหวัดยะลา ────────────────────────────────────────────────────────

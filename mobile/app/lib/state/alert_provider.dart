@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:latlong2/latlong.dart';
@@ -28,18 +29,36 @@ class AlertProvider extends ChangeNotifier {
     LocalStore? localStorage,
     NotificationService? notificationService,
     SnapshotService? snapshotService,
+    DateTime Function()? clock,
     // ignore: prefer_initializing_formals
   })  : _waterService = waterService,
         _engine = engine ?? const AlertEngine(),
         _store = localStorage,
         _notifications = notificationService ?? NotificationService.instance,
-        _snapshotService = snapshotService ?? SnapshotService();
+        _snapshotService = snapshotService ?? SnapshotService(),
+        _clock = clock ?? DateTime.now;
 
   final ThaiWaterService _waterService;
   final AlertEngine _engine;
   final LocalStore? _store;
   final NotificationService _notifications;
   final SnapshotService _snapshotService;
+  final DateTime Function() _clock;
+  final math.Random _rng = math.Random();
+
+  static const Duration agedSnapshotThreshold = Duration(hours: 2);
+
+  Future<void>? _subdistrictsLoadFuture;
+  Future<void>? _villagesAndZonesLoadFuture;
+  Future<void>? _elevationZonesLoadFuture;
+  Future<void>? _demGridLoadFuture;
+  bool _subdistrictsLoaded = false;
+  bool _villagesAndZonesLoaded = false;
+  bool _elevationZonesLoaded = false;
+  bool _demGridLoaded = false;
+
+  DateTime? _directFallbackBackoffUntil;
+  int _directFallbackFailCount = 0;
 
   List<Station> _stations = const <Station>[];
   List<AlertItem> _alerts = const <AlertItem>[];
@@ -185,6 +204,152 @@ class AlertProvider extends ChangeNotifier {
 
   bool get isOffline => _source == WaterSource.cache;
   int get unreadCount => _alerts.where((a) => !a.read).length;
+
+  /// อายุของ Snapshot ล่าสุด (เทียบเวลาปัจจุบันจาก `_clock`)
+  Duration? get snapshotAge {
+    final ts = _snapshot?.generatedAt ?? _lastUpdated;
+    if (ts == null) return null;
+    final diff = _clock().difference(ts);
+    return diff.isNegative ? Duration.zero : diff;
+  }
+
+  /// จริงเมื่อข้อมูล Snapshot ที่กำลังแสดงเก่ากว่า 2 ชั่วโมง (120 นาที) — ใช้แสดงแบนเนอร์ความปลอดภัย
+  bool get isSnapshotAged {
+    final age = snapshotAge;
+    return age != null && age > agedSnapshotThreshold;
+  }
+
+  @visibleForTesting
+  DateTime? get directFallbackBackoffUntil => _directFallbackBackoffUntil;
+
+  /// True while lazy subdistrict GeoJSON is actively loading and not yet available.
+  bool get isLoadingSubdistricts =>
+      _subdistrictsLoadFuture != null && _subdistricts.isEmpty;
+
+  /// True while lazy village & village-zone GeoJSON is actively loading and not yet available.
+  bool get isLoadingVillages =>
+      _villagesAndZonesLoadFuture != null && _villages.isEmpty;
+
+  void _triggerLazyGeoForActiveRiskAndPins() {
+    if (_pinnedCoords != null || _savedPlaces.isNotEmpty) {
+      unawaited(ensureSubdistrictsLoaded());
+      unawaited(ensureDemGridLoaded());
+      unawaited(ensureVillagesAndZonesLoaded());
+    } else if (_snapshot?.amphoes.any((a) => a.level >= 2) ?? false) {
+      unawaited(ensureVillagesAndZonesLoaded());
+    }
+  }
+
+  /// โหลดขอบเขต 58 ตำบลแบบ Lazy พร้อมกันโหลดซ้ำ (idempotent + in-flight deduplication)
+  Future<void> ensureSubdistrictsLoaded() {
+    if (_subdistrictsLoaded && _subdistricts.isNotEmpty) {
+      return Future<void>.value();
+    }
+    final existing = _subdistrictsLoadFuture;
+    if (existing != null) return existing;
+    final fut = () async {
+      try {
+        final loaded = await _snapshotService.loadYalaSubdistricts();
+        if (loaded.isNotEmpty) {
+          _subdistricts = loaded;
+          _subdistrictsLoaded = true;
+          notifyListeners();
+        }
+      } finally {
+        _subdistrictsLoadFuture = null;
+      }
+    }();
+    _subdistrictsLoadFuture = fut;
+    return fut;
+  }
+
+  /// โหลดข้อมูล 449 หมู่บ้าน + โซนหมู่บ้านแบบ Lazy พร้อมกันโหลดซ้ำ (idempotent + in-flight deduplication)
+  Future<void> ensureVillagesAndZonesLoaded() {
+    if (_villagesAndZonesLoaded &&
+        _villages.isNotEmpty &&
+        _villageZones.isNotEmpty) {
+      return Future<void>.value();
+    }
+    final existing = _villagesAndZonesLoadFuture;
+    if (existing != null) return existing;
+    final fut = () async {
+      try {
+        final results = await Future.wait<dynamic>([
+          _villages.isEmpty
+              ? _snapshotService.loadYalaVillages()
+              : Future<List<VillagePoint>>.value(_villages),
+          _villageZones.isEmpty
+              ? _snapshotService.loadVillageZones()
+              : Future<List<VillageZoneBoundary>>.value(_villageZones),
+        ]);
+        final v = results[0] as List<VillagePoint>;
+        final z = results[1] as List<VillageZoneBoundary>;
+        var changed = false;
+        if (v.isNotEmpty && _villages.isEmpty) {
+          _villages = v;
+          changed = true;
+        }
+        if (z.isNotEmpty && _villageZones.isEmpty) {
+          _villageZones = z;
+          changed = true;
+        }
+        if (_villages.isNotEmpty && _villageZones.isNotEmpty) {
+          _villagesAndZonesLoaded = true;
+        }
+        if (changed) notifyListeners();
+      } finally {
+        _villagesAndZonesLoadFuture = null;
+      }
+    }();
+    _villagesAndZonesLoadFuture = fut;
+    return fut;
+  }
+
+  /// โหลดแถบความสูงภูมิประเทศ (DEM Elevation Zones) แบบ Lazy เฉพาะเมื่อเปิดชั้นข้อมูล DEM
+  Future<void> ensureElevationZonesLoaded() {
+    if (_elevationZonesLoaded && _elevationZones.isNotEmpty) {
+      return Future<void>.value();
+    }
+    final existing = _elevationZonesLoadFuture;
+    if (existing != null) return existing;
+    final fut = () async {
+      try {
+        final loaded = await _snapshotService.loadElevationZones();
+        if (loaded.isNotEmpty) {
+          _elevationZones = loaded;
+          _elevationZonesLoaded = true;
+          notifyListeners();
+        }
+      } finally {
+        _elevationZonesLoadFuture = null;
+      }
+    }();
+    _elevationZonesLoadFuture = fut;
+    return fut;
+  }
+
+  /// โหลดตาราง DEM ออฟไลน์แบบ Lazy เฉพาะเมื่อผู้ใช้ปักหมุดหรือระบุพิกัด GPS
+  Future<void> ensureDemGridLoaded() {
+    if (_demGridLoaded && _demGrid != null) {
+      return Future<void>.value();
+    }
+    final existing = _demGridLoadFuture;
+    if (existing != null) return existing;
+    final fut = () async {
+      try {
+        final loaded = await _snapshotService.loadDemGrid();
+        if (loaded != null) {
+          _demGrid = loaded;
+          _demGridLoaded = true;
+          notifyListeners();
+        }
+      } finally {
+        _demGridLoadFuture = null;
+      }
+    }();
+    _demGridLoadFuture = fut;
+    return fut;
+  }
 
   int get warningStationCount =>
       _stations.where((s) => s.riskLevel.isAtLeastWarning).length;
@@ -598,6 +763,11 @@ class AlertProvider extends ChangeNotifier {
     _pinnedCoords = (lat: lat, lng: lng, isGps: isGps);
     await _store?.savePinnedLocation(lat, lng, isGps: isGps);
     notifyListeners();
+    await Future.wait<void>([
+      ensureSubdistrictsLoaded(),
+      ensureDemGridLoaded(),
+      ensureVillagesAndZonesLoaded(),
+    ]);
   }
 
   Future<void> clearPinnedLocation() async {
@@ -734,7 +904,17 @@ class AlertProvider extends ChangeNotifier {
       pushEnabled: _settings.pushEnabled,
       selectedAmphoeTh: _settings.selectedAmphoeTh,
       extraAmphoes: _savedPlaces.map((p) => p.amphoeTh),
+      languageCode: _settings.languageCode,
     );
+  }
+
+  /// เปลี่ยนภาษาแอปและซิงค์ FCM Topic ให้ตรงกับภาษาใหม่ทันที (`th` base หรือ `_ms`/`_en`/`_zh`)
+  Future<void> setLanguage(String languageCode) async {
+    if (_settings.languageCode == languageCode) return;
+    _settings = _settings.copyWith(languageCode: languageCode);
+    notifyListeners();
+    await _store?.saveSettings(_settings);
+    await _syncNotificationTopics();
   }
 
   static double _haversineKm(double lat1, double lon1, double lat2, double lon2) {
@@ -911,25 +1091,17 @@ class AlertProvider extends ChangeNotifier {
       _pinnedStationCodes = store.loadPinnedStations();
       _onboardingDone = store.loadOnboardingDone();
     }
-    // โหลดขอบเขตแผนที่ทั้ง 3 ระดับ, ชั้นความสูง DEM และแคชในเครื่องแบบขนาน (GeoJSON parse บน Background Isolate)
+    // Cold-start lean hydration: โหลดเฉพาะขอบเขต 8 อำเภอ + ศาลากลาง (53 KB) และ Snapshot แคช
+    // ส่วนตำบล (125 KB), หมู่บ้าน (186 KB), โซนหมู่บ้าน (294 KB) และ DEM (199 KB) โหลดแบบ Lazy เมื่อใช้งานจริง
     final results = await Future.wait<dynamic>([
-      _snapshotService.loadYalaBoundaries(),
-      _snapshotService.loadYalaSubdistricts(),
-      _snapshotService.loadYalaVillages(),
-      _snapshotService.loadVillageZones(),
-      _snapshotService.loadElevationZones(),
-      _snapshotService.loadDemGrid(),
+      _snapshotService.loadYalaAmphoesAndOffice(),
       _snapshotService.loadCachedOrBundledSnapshot(),
-      _snapshotService.loadProvinceOffice(),
     ]);
-    _boundaries = results[0] as List<AmphoeBoundary>;
-    _subdistricts = results[1] as List<SubdistrictBoundary>;
-    _villages = results[2] as List<VillagePoint>;
-    _villageZones = results[3] as List<VillageZoneBoundary>;
-    _elevationZones = results[4] as List<ElevationBandZone>;
-    _demGrid = results[5] as DemElevationGrid?;
-    _snapshot = results[6] as FloodSnapshot?;
-    _provinceOffice = results[7] as ProvinceOffice?;
+    final amphoesAndOffice = results[0]
+        as ({List<AmphoeBoundary> boundaries, ProvinceOffice? provinceOffice});
+    _boundaries = amphoesAndOffice.boundaries;
+    _provinceOffice = amphoesAndOffice.provinceOffice;
+    _snapshot = results[1] as FloodSnapshot?;
     // เติมสถานีจากแคช/Bundled Snapshot ทันทีเพื่อให้แผนที่ขึ้นครบตั้งแต่วินาทีแรกแม้เน็ตช้า
     if (_stations.isEmpty && (_snapshot?.stations.isNotEmpty ?? false)) {
       _stations = _snapshot!.stations;
@@ -938,6 +1110,10 @@ class AlertProvider extends ChangeNotifier {
     }
     _initialized = true;
     notifyListeners();
+
+    // Non-blocking background lazy load when user has restored pins/family places
+    // or when any amphoe is at Lv >= 2 (preserves Layer 2 Zone A/B/C & DEM accuracy — LL-011).
+    _triggerLazyGeoForActiveRiskAndPins();
 
     await _syncNotificationTopics();
     await refresh();
@@ -965,23 +1141,11 @@ class AlertProvider extends ChangeNotifier {
     notifyListeners();
 
     try {
-      if (_boundaries.isEmpty) {
-        _boundaries = await _snapshotService.loadYalaBoundaries();
+      if (_boundaries.isEmpty || _provinceOffice == null) {
+        final loaded = await _snapshotService.loadYalaAmphoesAndOffice();
+        if (_boundaries.isEmpty) _boundaries = loaded.boundaries;
+        _provinceOffice ??= loaded.provinceOffice;
       }
-      _provinceOffice ??= await _snapshotService.loadProvinceOffice();
-      if (_subdistricts.isEmpty) {
-        _subdistricts = await _snapshotService.loadYalaSubdistricts();
-      }
-      if (_villages.isEmpty) {
-        _villages = await _snapshotService.loadYalaVillages();
-      }
-      if (_villageZones.isEmpty) {
-        _villageZones = await _snapshotService.loadVillageZones();
-      }
-      if (_elevationZones.isEmpty) {
-        _elevationZones = await _snapshotService.loadElevationZones();
-      }
-      _demGrid ??= await _snapshotService.loadDemGrid();
 
       // Step 1: CDN-First verified snapshot
       final remoteSnap = await _snapshotService.fetchRemoteSnapshot();
@@ -990,9 +1154,11 @@ class AlertProvider extends ChangeNotifier {
           remoteSnap.isFresh(maxAge: const Duration(minutes: 45))) {
         _snapshot = remoteSnap;
         _stations = remoteSnap.stations;
-        _lastUpdated = remoteSnap.generatedAt ?? DateTime.now();
+        _lastUpdated = remoteSnap.generatedAt ?? _clock();
         _source = WaterSource.network;
         _noticeTh = null;
+        _directFallbackFailCount = 0;
+        _directFallbackBackoffUntil = null;
       } else {
         // Step 2: Direct ThaiWater API fallback (when CDN unconfigured, unavailable, or stale)
         if (remoteSnap != null) {
@@ -1000,24 +1166,46 @@ class AlertProvider extends ChangeNotifier {
         } else {
           _snapshot ??= await _snapshotService.loadCachedOrBundledSnapshot();
         }
-        try {
-          final result = await _waterService.fetch(forceRefresh: force);
-          _stations = result.stations;
-          _lastUpdated = result.updatedAt;
-          _source = result.source;
-          _noticeTh = result.messageTh;
-        } on ThaiWaterException catch (error) {
-          // Step 3: Resilient Offline Fallback — never drop valid cached/bundled stations
-          final fallbackStations = _snapshot?.stations ?? const <Station>[];
-          if (_stations.isNotEmpty || fallbackStations.isNotEmpty) {
-            if (_stations.isEmpty) _stations = fallbackStations;
-            _lastUpdated ??= _snapshot?.generatedAt;
-            _source = WaterSource.cache;
-            _noticeTh = 'ไม่มีสัญญาณเน็ต กำลังแสดงข้อมูลล่าสุดที่บันทึกไว้';
-          } else {
-            rethrow;
+        final fallbackStations = _snapshot?.stations ?? const <Station>[];
+        final inBackoff = !force &&
+            _directFallbackBackoffUntil != null &&
+            _clock().isBefore(_directFallbackBackoffUntil!);
+        if (inBackoff && (_stations.isNotEmpty || fallbackStations.isNotEmpty)) {
+          if (_stations.isEmpty) _stations = fallbackStations;
+          _lastUpdated ??= _snapshot?.generatedAt;
+          _source = WaterSource.cache;
+          _noticeTh = 'ไม่มีสัญญาณเน็ต กำลังแสดงข้อมูลล่าสุดที่บันทึกไว้';
+        } else {
+          try {
+            final result = await _waterService.fetch(forceRefresh: force);
+            _stations = result.stations;
+            _lastUpdated = result.updatedAt;
+            _source = result.source;
+            _noticeTh = result.messageTh;
+            _directFallbackFailCount = 0;
+            _directFallbackBackoffUntil = null;
+          } on ThaiWaterException catch (error) {
+            // Anti-Thundering-Herd: bounded jittered backoff (30s–120s) on fallback failure
+            _directFallbackFailCount = (_directFallbackFailCount + 1).clamp(1, 4);
+            final baseSeconds =
+                (30 * (1 << (_directFallbackFailCount - 1).clamp(0, 2)))
+                    .clamp(30, 120);
+            final jitterSeconds = _rng.nextInt(16);
+            final totalSeconds = (baseSeconds + jitterSeconds).clamp(30, 120);
+            _directFallbackBackoffUntil =
+                _clock().add(Duration(seconds: totalSeconds));
+
+            // Step 3: Resilient Offline Fallback — never drop valid cached/bundled stations
+            if (_stations.isNotEmpty || fallbackStations.isNotEmpty) {
+              if (_stations.isEmpty) _stations = fallbackStations;
+              _lastUpdated ??= _snapshot?.generatedAt;
+              _source = WaterSource.cache;
+              _noticeTh = 'ไม่มีสัญญาณเน็ต กำลังแสดงข้อมูลล่าสุดที่บันทึกไว้';
+            } else {
+              rethrow;
+            }
+            debugPrint('direct ThaiWater fallback failed, using snapshot cache: $error');
           }
-          debugPrint('direct ThaiWater fallback failed, using snapshot cache: $error');
         }
       }
 
@@ -1034,6 +1222,9 @@ class AlertProvider extends ChangeNotifier {
         }
       }
       _initialized = true;
+      if (_snapshot?.amphoes.any((a) => a.level >= 2) ?? false) {
+        unawaited(ensureVillagesAndZonesLoaded());
+      }
       await _store?.saveAlerts(_alerts);
     } on ThaiWaterException catch (error) {
       _errorTh = error.messageTh;

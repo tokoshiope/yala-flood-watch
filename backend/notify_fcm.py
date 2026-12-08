@@ -2,13 +2,14 @@
 """
 Yala Flood Watch — Automated FCM HTTP v1 Topic Push Dispatcher.
 
-Reads verified `backend/output/latest.json` + `manifest.json` (fail-closed on hash mismatch),
+reads verified `backend/output/latest.json` + `manifest.json` (fail-closed on hash mismatch),
 identifies amphoes where `assessment.should_push == True` and `assessment.level >= 2`,
-applies 30-minute cooldown (with immediate escalation when alert level increases),
-and dispatches citizen-friendly push notifications (zero technical formula jargon)
-to ASCII FCM topics matching `mobile/app/lib/services/notification_service.dart`:
-  - `yala_flood_all` (provincial max alert)
-  - `yala_flood_<amphoe_slug>` (per-amphoe alert)
+applies severity-aware anti-fatigue cooldown (Lv 2–3: 3h, Lv 4–5: 30m, immediate escalation),
+and dispatches formal localized citizen-friendly push notifications (`th`, `ms`, `en`, `zh`;
+zero technical formula jargon) to ASCII FCM topics matching
+`mobile/app/lib/services/notification_service.dart`:
+  - `th` (backward-compatible 1.0.3 base): `yala_flood_all`, `yala_flood_<amphoe_slug>`
+  - `ms`/`en`/`zh`: `yala_flood_all_<lang>`, `yala_flood_<amphoe_slug>_<lang>`
 
 Credentials:
   - Set `FIREBASE_SERVICE_ACCOUNT_JSON` env var (JSON string of Google Service Account)
@@ -38,8 +39,12 @@ sys.path.insert(0, str(BASE_DIR))
 import pipeline as P  # noqa: E402
 
 ICT = timezone(timedelta(hours=7))
-COOLDOWN_SECONDS = 30 * 60       # 30 minutes (matching AlertEngine)
-HYSTERESIS_SECONDS = 3 * 3600    # 3 hours (research §5(ง): prevent alert flapping)
+COOLDOWN_SECONDS_LOW = 3 * 3600   # 3 hours for Lv 2–3 (anti-fatigue)
+COOLDOWN_SECONDS_HIGH = 30 * 60   # 30 minutes for Lv 4–5 (life-safety urgency)
+COOLDOWN_SECONDS = COOLDOWN_SECONDS_HIGH  # Backward-compatible export
+HYSTERESIS_SECONDS = 3 * 3600     # 3 hours (research §5(ง): prevent alert flapping)
+
+SUPPORTED_PUSH_LANGUAGES: tuple[str, ...] = ("th", "ms", "en", "zh")
 
 TOPIC_ALL_YALA = "yala_flood_all"
 AMPHOE_TOPIC_MAP: dict[str, str] = {
@@ -53,6 +58,17 @@ AMPHOE_TOPIC_MAP: dict[str, str] = {
     "กาบัง": "yala_flood_kabang",
 }
 
+AMPHOE_LOCALIZED_NAMES: dict[str, dict[str, str]] = {
+    "เมืองยะลา": {"th": "เมืองยะลา", "en": "Mueang Yala", "ms": "Mueang Yala", "zh": "也拉府直辖县"},
+    "รามัน": {"th": "รามัน", "en": "Raman", "ms": "Raman", "zh": "拉曼县"},
+    "ยะหา": {"th": "ยะหา", "en": "Yaha", "ms": "Yaha", "zh": "亚哈县"},
+    "กรงปินัง": {"th": "กรงปินัง", "en": "Krong Pinang", "ms": "Krong Pinang", "zh": "功比南县"},
+    "เบตง": {"th": "เบตง", "en": "Betong", "ms": "Betong", "zh": "勿洞县"},
+    "บันนังสตา": {"th": "บันนังสตา", "en": "Bannang Sata", "ms": "Bannang Sata", "zh": "班南沙达县"},
+    "ธารโต": {"th": "ธารโต", "en": "Than To", "ms": "Than To", "zh": "丹多县"},
+    "กาบัง": {"th": "กาบัง", "en": "Kabang", "ms": "Kabang", "zh": "加邦县"},
+}
+
 LEVEL_TITLE_PREFIX: dict[int, str] = {
     2: "ประกาศเฝ้าระวังอุทกภัย",
     3: "ประกาศเตือนภัยอุทกภัย",
@@ -60,15 +76,158 @@ LEVEL_TITLE_PREFIX: dict[int, str] = {
     5: "ประกาศภาวะอันตราย — อพยพด่วน",
 }
 
+LEVEL_TITLE_PREFIX_BY_LANG: dict[str, dict[int, str]] = {
+    "th": LEVEL_TITLE_PREFIX,
+    "en": {
+        2: "Flood Watch",
+        3: "Flood Warning",
+        4: "High Flood Alert",
+        5: "Flood Danger — Evacuate Now",
+    },
+    "ms": {
+        2: "Waspada Banjir",
+        3: "Amaran Banjir",
+        4: "Amaran Banjir Tinggi",
+        5: "Bahaya Banjir — Pindah Segera",
+    },
+    "zh": {
+        2: "洪水警戒通告",
+        3: "洪水预警通告",
+        4: "洪水高度警报",
+        5: "洪水极度危险 — 立即撤离",
+    },
+}
+
+# Formal citizen action copy across 4 languages (Lv 4 preserves LL-017 PEA 1129 dry-hands/dry-floor rule)
+LEVEL_ACTION_BY_LANG: dict[str, dict[int, str]] = {
+    "th": {
+        2: "ติดตามประกาศอย่างใกล้ชิด เตรียมสิ่งของจำเป็น ยาประจำตัว และสำรองพลังงานอุปกรณ์สื่อสาร",
+        3: "ขนย้ายทรัพย์สินขึ้นที่สูง ตรวจสอบเส้นทางปลอดภัย และเตรียมแผนอพยพกลุ่มเปราะบาง",
+        4: "เตรียมพร้อมอพยพทันที สับเบรกเกอร์ตัดไฟก่อนน้ำเข้าถึงตัวบ้านขณะมือและพื้นยังแห้ง ห้ามสัมผัสอุปกรณ์ไฟฟ้าขณะเปียกหรือยืนแช่น้ำ (กฟภ. 1129) และติดตามประกาศ ปภ.ยะลา (073-203559)",
+        5: "อพยพทันทีไปยังศูนย์พักพิงชั่วคราวที่ปลอดภัย หากต้องการความช่วยเหลือเร่งด่วน โทร. 1784, 073-203559 หรือ 1669",
+    },
+    "en": {
+        2: "Follow official updates closely; prepare essential supplies, medications, and backup power.",
+        3: "Move valuables to higher ground, verify safe routes, and prepare evacuation for vulnerable members.",
+        4: "Prepare to evacuate immediately. Switch off the main breaker BEFORE floodwater enters while hands and floor are dry; never touch electrical equipment while wet or standing in water (PEA 1129). Follow Yala DDPM (073-203559).",
+        5: "Evacuate immediately to a safe shelter. For urgent rescue, call 1784, 073-203559, or 1669.",
+    },
+    "ms": {
+        2: "Ikuti pengumuman rasmi dengan rapat; sediakan barang keperluan, ubat-ubatan dan bekalan kuasa.",
+        3: "Alihkan harta benda ke tempat tinggi, semak laluan selamat dan rancang pemindahan golongan rentan.",
+        4: "Bersedia berpindah segera. Matikan suis utama SEBELUM air masuk ketika tangan dan lantai masih kering; jangan sentuh peralatan elektrik ketika basah atau berdiri di dalam air (PEA 1129). Ikuti arahan DDPM Yala (073-203559).",
+        5: "Berpindah segera ke pusat pemindahan selamat. Untuk bantuan kecemasan, hubungi 1784, 073-203559 atau 1669.",
+    },
+    "zh": {
+        2: "密切关注官方通告，备好应急物资、常用药品并保持通信设备电量充足。",
+        3: "将贵重物品移至高处，确认安全转移路线，做好老人与病患撤离准备。",
+        4: "随时准备立即撤离。在洪水进屋前、双手与地面干燥时切断总闸；切勿在潮湿或涉水时接触电器（电力局 PEA 1129），并关注也拉防灾办 (073-203559) 通告。",
+        5: "请立即撤离至安全避难中心。如需紧急救援，请拨打 1784、073-203559 或 1669。",
+    },
+}
+
+EARLY_WARNING_TAG_BY_LANG: dict[str, str] = {
+    "th": " (เตือนภัยล่วงหน้าจากฝน/เขื่อน)",
+    "en": " (Rain/Dam Early Warning)",
+    "ms": " (Amaran Awal Hujan/Empangan)",
+    "zh": "（降雨/水坝提前预警）",
+}
+
 
 class NotifyError(RuntimeError):
     """Fail-closed error for snapshot integrity or FCM configuration issues."""
 
 
-def topic_for_amphoe(amphoe_th: str | None) -> str:
-    if not amphoe_th:
-        return TOPIC_ALL_YALA
-    return AMPHOE_TOPIC_MAP.get(amphoe_th, TOPIC_ALL_YALA)
+def _normalize_lang(lang: str | None) -> str:
+    code = (lang or "th").strip().lower()
+    return code if code in SUPPORTED_PUSH_LANGUAGES else "th"
+
+
+def topic_all_for_lang(lang: str = "th") -> str:
+    code = _normalize_lang(lang)
+    return TOPIC_ALL_YALA if code == "th" else f"{TOPIC_ALL_YALA}_{code}"
+
+
+def topic_for_amphoe(amphoe_th: str | None, lang: str = "th") -> str:
+    code = _normalize_lang(lang)
+    base = AMPHOE_TOPIC_MAP.get(amphoe_th, TOPIC_ALL_YALA) if amphoe_th else TOPIC_ALL_YALA
+    return base if code == "th" else f"{base}_{code}"
+
+
+def cooldown_seconds_for_level(level: int) -> int:
+    return COOLDOWN_SECONDS_HIGH if level >= 4 else COOLDOWN_SECONDS_LOW
+
+
+def _localize_amphoe(amphoe_th: str, lang: str) -> str:
+    return AMPHOE_LOCALIZED_NAMES.get(amphoe_th, {}).get(lang, amphoe_th)
+
+
+def _localize_lead_time(lead: str, lang: str) -> str:
+    raw = lead.strip()
+    if lang == "en":
+        return raw.replace("ชม.", "hrs").replace("ชั่วโมง", "hours")
+    if lang == "ms":
+        return raw.replace("ชม.", "jam").replace("ชั่วโมง", "jam")
+    if lang == "zh":
+        return raw.replace("ชม.", "小时").replace("ชั่วโมง", "小时")
+    return raw
+
+
+def _build_localized_copy(
+    *,
+    lang: str,
+    level: int,
+    amphoe_th: str,
+    basis: str,
+    action_th: str | None,
+    lead: str | None,
+    is_provincial: bool,
+) -> tuple[str, str]:
+    code = _normalize_lang(lang)
+    amp_loc = _localize_amphoe(amphoe_th, code)
+    prefixes = LEVEL_TITLE_PREFIX_BY_LANG[code]
+    prefix = prefixes.get(level, prefixes[3])
+    basis_tag = EARLY_WARNING_TAG_BY_LANG[code] if basis == "rain_dam_early_warning" else ""
+
+    if is_provincial:
+        if code == "en":
+            title = f"{prefix}: Yala Province (Highest: {amp_loc}){basis_tag}"
+        elif code == "ms":
+            title = f"{prefix}: Wilayah Yala (Tertinggi: {amp_loc}){basis_tag}"
+        elif code == "zh":
+            title = f"{prefix}：也拉府（最高风险：{amp_loc}）{basis_tag}"
+        else:
+            title = f"{prefix} จ.ยะลา (พื้นที่สูงสุด: อ.{amp_loc}){basis_tag}"
+    else:
+        if code == "en":
+            title = f"{prefix}: {amp_loc}, Yala{basis_tag}"
+        elif code == "ms":
+            title = f"{prefix}: {amp_loc}, Yala{basis_tag}"
+        elif code == "zh":
+            title = f"{prefix}：也拉府{amp_loc}{basis_tag}"
+        else:
+            title = f"{prefix}: อ.{amp_loc} จ.ยะลา{basis_tag}"
+
+    default_action = LEVEL_ACTION_BY_LANG[code].get(level) or LEVEL_ACTION_BY_LANG[code][2]
+    if code == "th" and action_th:
+        action = action_th
+    else:
+        action = default_action
+
+    if lead:
+        loc_lead = _localize_lead_time(str(lead), code)
+        if code == "en":
+            body = f"{action} (Estimated flood arrival: {loc_lead})"
+        elif code == "ms":
+            body = f"{action} (Anggaran ketibaan air: {loc_lead})"
+        elif code == "zh":
+            body = f"{action}（预计洪峰到达时间：{loc_lead}）"
+        else:
+            body = f"{action} (คาดว่ามวลน้ำจะเดินทางถึงภายใน {loc_lead})"
+    else:
+        body = action
+
+    return title, body
 
 
 def verify_snapshot_integrity(snapshot_dir: Path) -> dict[str, Any]:
@@ -192,7 +351,7 @@ def should_send_topic(
     # Lower level within the active 3-hour hysteresis window does not re-alert
     if level < prev_level:
         return False
-    return elapsed >= COOLDOWN_SECONDS
+    return elapsed >= cooldown_seconds_for_level(level)
 
 
 def reconcile_state(
@@ -208,11 +367,14 @@ def reconcile_state(
         ass = amp.get("assessment") or {}
         lv = int(ass.get("level") or 1)
         if bool(ass.get("should_push")) and lv >= 2:
-            active_push_topics.add(topic_for_amphoe(str(amp.get("amphoe") or "")))
+            amphoe_th = str(amp.get("amphoe") or "")
+            for lang in SUPPORTED_PUSH_LANGUAGES:
+                active_push_topics.add(topic_for_amphoe(amphoe_th, lang))
             if lv > max_active_level:
                 max_active_level = lv
     if max_active_level >= 3:
-        active_push_topics.add(TOPIC_ALL_YALA)
+        for lang in SUPPORTED_PUSH_LANGUAGES:
+            active_push_topics.add(topic_all_for_lang(lang))
 
     next_state: dict[str, Any] = {}
     for topic, rec in state.items():
@@ -237,10 +399,12 @@ def build_fcm_messages(
     state: dict[str, Any],
     now_ts: float | None = None,
 ) -> list[dict[str, Any]]:
-    """Build citizen-friendly FCM HTTP v1 topic payloads (zero formula/score jargon)."""
+    """Build localized citizen-friendly FCM HTTP v1 topic payloads (zero formula/score jargon)."""
     ts = now_ts if now_ts is not None else time.time()
     messages: list[dict[str, Any]] = []
     highest_amp: dict[str, Any] | None = None
+    generated_at = str(snapshot.get("generated_at") or "")
+    content_hash = str(snapshot.get("content_hash") or "")
 
     for amp in snapshot.get("amphoes", []):
         ass = amp.get("assessment") or {}
@@ -250,65 +414,77 @@ def build_fcm_messages(
             continue
 
         amphoe_th = str(amp.get("amphoe") or "")
-        topic = topic_for_amphoe(amphoe_th)
         if highest_amp is None or level > int((highest_amp.get("assessment") or {}).get("level") or 0):
             highest_amp = amp
 
-        if not should_send_topic(topic, level, state, ts):
-            continue
-
-        prefix = LEVEL_TITLE_PREFIX.get(level, "ประกาศแจ้งเตือนอุทกภัย")
         basis = str(ass.get("alert_basis") or "")
-        basis_tag = " (เตือนภัยล่วงหน้าจากฝน/เขื่อน)" if basis == "rain_dam_early_warning" else ""
-        title = f"{prefix}: อ.{amphoe_th} จ.ยะลา{basis_tag}"
-        action = str(ass.get("action_th") or "โปรดติดตามประกาศสถานการณ์น้ำอย่างใกล้ชิด")
+        action_th = str(ass.get("action_th") or "") or None
         lead = ass.get("lead_time_hours")
-        body = f"{action} (คาดว่ามวลน้ำจะเดินทางถึงภายใน {lead})" if lead else action
-        generated_at = str(snapshot.get("generated_at") or "")
-        content_hash = str(snapshot.get("content_hash") or "")
-        event_id = f"{topic}:{level}:{content_hash[:12]}" if content_hash else f"{topic}:{level}:{int(ts)}"
 
-        messages.append(
-            _format_v1_payload(
-                topic=topic,
-                title=title,
-                body=body,
+        for lang in SUPPORTED_PUSH_LANGUAGES:
+            topic = topic_for_amphoe(amphoe_th, lang)
+            if not should_send_topic(topic, level, state, ts):
+                continue
+            title, body = _build_localized_copy(
+                lang=lang,
                 level=level,
-                amphoe=amphoe_th,
-                now_ts=ts,
-                event_id=event_id,
-                generated_at=generated_at,
+                amphoe_th=amphoe_th,
+                basis=basis,
+                action_th=action_th,
+                lead=str(lead) if lead else None,
+                is_provincial=False,
             )
-        )
-
-    # Provincial summary topic (`yala_flood_all`) for users monitoring all 8 districts
-    if highest_amp is not None:
-        ass = highest_amp.get("assessment") or {}
-        top_level = int(ass.get("level") or 1)
-        if top_level >= 3 and should_send_topic(TOPIC_ALL_YALA, top_level, state, ts):
-            amphoe_th = str(highest_amp.get("amphoe") or "")
-            prefix = LEVEL_TITLE_PREFIX.get(top_level, "ประกาศแจ้งเตือนอุทกภัย")
-            basis = str(ass.get("alert_basis") or "")
-            basis_tag = " (เตือนภัยล่วงหน้าจากฝน/เขื่อน)" if basis == "rain_dam_early_warning" else ""
-            title = f"{prefix} จ.ยะลา (พื้นที่สูงสุด: อ.{amphoe_th}){basis_tag}"
-            action = str(ass.get("action_th") or "โปรดตรวจสอบแผนที่และเตรียมพร้อมอพยพตามประกาศ ปภ.ยะลา")
-            lead = ass.get("lead_time_hours")
-            body = f"{action} (คาดว่ามวลน้ำจะเดินทางถึงภายใน {lead})" if lead else action
-            generated_at = str(snapshot.get("generated_at") or "")
-            content_hash = str(snapshot.get("content_hash") or "")
-            event_id = f"{TOPIC_ALL_YALA}:{top_level}:{content_hash[:12]}" if content_hash else f"{TOPIC_ALL_YALA}:{top_level}:{int(ts)}"
+            event_id = f"{topic}:{level}:{content_hash[:12]}" if content_hash else f"{topic}:{level}:{int(ts)}"
             messages.append(
                 _format_v1_payload(
-                    topic=TOPIC_ALL_YALA,
+                    topic=topic,
                     title=title,
                     body=body,
-                    level=top_level,
+                    level=level,
                     amphoe=amphoe_th,
+                    lang=lang,
                     now_ts=ts,
                     event_id=event_id,
                     generated_at=generated_at,
                 )
             )
+
+    # Provincial summary topic (`yala_flood_all` + `_ms`/`_en`/`_zh`) for users monitoring all 8 districts
+    if highest_amp is not None:
+        ass = highest_amp.get("assessment") or {}
+        top_level = int(ass.get("level") or 1)
+        if top_level >= 3:
+            amphoe_th = str(highest_amp.get("amphoe") or "")
+            basis = str(ass.get("alert_basis") or "")
+            action_th = str(ass.get("action_th") or "") or None
+            lead = ass.get("lead_time_hours")
+            for lang in SUPPORTED_PUSH_LANGUAGES:
+                topic = topic_all_for_lang(lang)
+                if not should_send_topic(topic, top_level, state, ts):
+                    continue
+                title, body = _build_localized_copy(
+                    lang=lang,
+                    level=top_level,
+                    amphoe_th=amphoe_th,
+                    basis=basis,
+                    action_th=action_th,
+                    lead=str(lead) if lead else None,
+                    is_provincial=True,
+                )
+                event_id = f"{topic}:{top_level}:{content_hash[:12]}" if content_hash else f"{topic}:{top_level}:{int(ts)}"
+                messages.append(
+                    _format_v1_payload(
+                        topic=topic,
+                        title=title,
+                        body=body,
+                        level=top_level,
+                        amphoe=amphoe_th,
+                        lang=lang,
+                        now_ts=ts,
+                        event_id=event_id,
+                        generated_at=generated_at,
+                    )
+                )
 
     return messages
 
@@ -323,6 +499,7 @@ def _format_v1_payload(
     body: str,
     level: int,
     amphoe: str,
+    lang: str = "th",
     now_ts: float | None = None,
     ttl_seconds: int = FCM_TTL_SECONDS,
     event_id: str = "",
@@ -341,10 +518,12 @@ def _format_v1_payload(
             "data": {
                 "amphoe": amphoe,
                 "level": str(level),
+                "lang": _normalize_lang(lang),
                 "route": "/alerts",
                 "event_id": event_id,
                 "generated_at": generated_at,
                 "expires_at_epoch": apns_expiration,
+                "source": "yala_flood_pipeline",
             },
             "apns": {
                 "headers": {

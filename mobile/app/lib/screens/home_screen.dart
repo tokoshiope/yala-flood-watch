@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_map/flutter_map.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:latlong2/latlong.dart';
@@ -14,8 +16,10 @@ import 'package:yala_flood_app/screens/guide_screen.dart';
 import 'package:yala_flood_app/screens/station_detail_screen.dart';
 import 'package:yala_flood_app/services/caching_tile_provider.dart';
 import 'package:yala_flood_app/services/snapshot_service.dart';
+import 'package:yala_flood_app/services/voice_briefing_service.dart';
 import 'package:yala_flood_app/state/alert_provider.dart';
 import 'package:yala_flood_app/widgets/family_watch_strip.dart';
+import 'package:yala_flood_app/widgets/flood_status_widgets.dart';
 import 'package:yala_flood_app/widgets/risk_badge.dart';
 import 'package:yala_flood_app/widgets/share_status_sheet.dart';
 import 'package:yala_flood_app/widgets/station_marker.dart';
@@ -42,6 +46,8 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _pinDropMode = false;
   bool _locatingGps = false;
   bool _showElevationLayer = false;
+  bool _damExpanded = false;
+  bool _familyExpanded = false;
 
   // Memoized map polygons so unrelated notifyListeners() calls don't reallocate 400+ polygons
   String? _cachedPolyKey;
@@ -101,6 +107,8 @@ class _HomeScreenState extends State<HomeScreen> {
       _drillAmphoe = amphoeTh;
       _drillTumbon = null;
     });
+    unawaited(provider.ensureSubdistrictsLoaded());
+    unawaited(provider.ensureVillagesAndZonesLoaded());
     for (final b in provider.boundaries) {
       if (b.amphoeTh == amphoeTh) {
         _mapController.move(b.pinPoint, 10.6);
@@ -114,11 +122,19 @@ class _HomeScreenState extends State<HomeScreen> {
       _drillAmphoe = amphoeTh;
       _drillTumbon = tumbonTh;
     });
+    unawaited(provider.ensureVillagesAndZonesLoaded());
     for (final sub in provider.subdistrictsOf(amphoeTh)) {
       if (sub.tumbonTh == tumbonTh) {
         _mapController.move(sub.centroid, 12.2);
         break;
       }
+    }
+  }
+
+  void _toggleElevationLayer(AlertProvider provider, bool nextValue) {
+    setState(() => _showElevationLayer = nextValue);
+    if (nextValue) {
+      unawaited(provider.ensureElevationZonesLoaded());
     }
   }
 
@@ -384,28 +400,56 @@ class _HomeScreenState extends State<HomeScreen> {
 
     return Column(
       children: [
+        if (provider.isSnapshotAged && provider.snapshotAge != null)
+          StaleDataSafetyBanner(
+            strings: strings,
+            age: provider.snapshotAge!,
+            compact: true,
+          ),
         if (provider.isOffline || provider.noticeTh != null)
           _OfflineBanner(strings: strings, messageTh: provider.noticeTh),
-        if (dam != null) _BangLangDamCard(dam: dam, strings: strings),
-        FamilyWatchStrip(
+        _MyAreaStatusCard(
           provider: provider,
-          onFocusPoint: (pt, amphoeTh) {
-            setState(() {
-              _drillAmphoe = amphoeTh;
-              _drillTumbon = null;
-            });
-            _mapController.move(pt, 12.0);
+          drillAmphoe: _drillAmphoe,
+          dam: dam,
+          damExpanded: _damExpanded,
+          familyExpanded: _familyExpanded,
+          onToggleDam: () => setState(() => _damExpanded = !_damExpanded),
+          onToggleFamily: () {
+            final next = !_familyExpanded;
+            setState(() => _familyExpanded = next);
+            if (next) {
+              unawaited(provider.ensureSubdistrictsLoaded());
+              unawaited(provider.ensureDemGridLoaded());
+              unawaited(provider.ensureVillagesAndZonesLoaded());
+            }
           },
         ),
-        _DrillBreadcrumbBar(
-          drillAmphoe: _drillAmphoe,
-          drillTumbon: _drillTumbon,
-          provider: provider,
-          onBackProvince: _drillToProvince,
-          onBackAmphoe: _drillAmphoe == null
-              ? null
-              : () => _drillToAmphoe(provider, _drillAmphoe!),
-        ),
+        if (_damExpanded && dam != null)
+          _BangLangDamCard(dam: dam, strings: strings),
+        if (_familyExpanded ||
+            (!provider.onboardingDone && provider.savedPlaces.isEmpty))
+          FamilyWatchStrip(
+            provider: provider,
+            onFocusPoint: (pt, amphoeTh) {
+              setState(() {
+                _drillAmphoe = amphoeTh;
+                _drillTumbon = null;
+                _familyExpanded = false;
+              });
+              unawaited(provider.ensureSubdistrictsLoaded());
+              unawaited(provider.ensureVillagesAndZonesLoaded());
+              _mapController.move(pt, 12.0);
+            },
+          ),
+        if (_drillAmphoe != null)
+          _DrillBreadcrumbBar(
+            drillAmphoe: _drillAmphoe,
+            drillTumbon: _drillTumbon,
+            provider: provider,
+            onBackProvince: _drillToProvince,
+            onBackAmphoe: () => _drillToAmphoe(provider, _drillAmphoe!),
+          ),
         if (_pinDropMode)
           Container(
             width: double.infinity,
@@ -499,9 +543,8 @@ class _HomeScreenState extends State<HomeScreen> {
                       icon: Icons.terrain,
                       tooltip: strings.get('dem_layer_btn'),
                       active: _showElevationLayer,
-                      onPressed: () => setState(
-                        () => _showElevationLayer = !_showElevationLayer,
-                      ),
+                      onPressed: () =>
+                          _toggleElevationLayer(provider, !_showElevationLayer),
                     ),
                   ],
                 ),
@@ -513,11 +556,11 @@ class _HomeScreenState extends State<HomeScreen> {
                 child: _showElevationLayer
                     ? _ElevationLegendChip(
                         strings: strings,
-                        onClose: () => setState(() => _showElevationLayer = false),
+                        onClose: () => _toggleElevationLayer(provider, false),
                       )
                     : _DemToggleChip(
                         strings: strings,
-                        onTap: () => setState(() => _showElevationLayer = true),
+                        onTap: () => _toggleElevationLayer(provider, true),
                       ),
               ),
               // การ์ดสรุปพิกัดของผู้ใช้ / หมุดปักเทียบระดับน้ำและระดับแจ้งเตือน
@@ -635,19 +678,23 @@ class _HomeScreenState extends State<HomeScreen> {
           }
         }
         for (final ring in boundary.rings) {
+          // Subtle offline-resilient land fill so 8-amphoe vector map stays 100% legible even with 0 tiles
+          final neutralLandFill = isDark
+              ? const Color(0x281E293B)
+              : const Color(0x22F8FAFC);
           final fillColor = _showElevationLayer
               ? (elevZones.isEmpty
                   ? level.color.withValues(alpha: 0.34)
                   : Colors.transparent)
               : (level.value >= 2 && !drewAffectedZones
                   ? level.color.withValues(alpha: 0.28)
-                  : Colors.transparent);
+                  : neutralLandFill);
           polygons.add(
             Polygon(
               points: ring,
               color: fillColor,
-              borderColor: isDark ? const Color(0xE6FFFFFF) : const Color(0xFF0F172A),
-              borderStrokeWidth: 1.6,
+              borderColor: isDark ? const Color(0xE6E2E8F0) : const Color(0xFF1E293B),
+              borderStrokeWidth: 1.8,
             ),
           );
         }
@@ -1025,6 +1072,8 @@ class _HomeScreenState extends State<HomeScreen> {
     return FlutterMap(
       mapController: _mapController,
       options: MapOptions(
+        backgroundColor:
+            isDark ? const Color(0xFF0F172A) : const Color(0xFFE8EEF5),
         initialCenter: const LatLng(AppConfig.defaultLat, AppConfig.defaultLng),
         initialZoom: AppConfig.defaultZoom,
         minZoom: 8.5,
@@ -1611,6 +1660,315 @@ class _UserPinCard extends StatelessWidget {
   }
 }
 
+/// การ์ดสรุป "สถานะพื้นที่ฉัน" แบบเรียบง่าย (Calm Map Chrome Diet):
+/// ตอบคำถาม "พื้นที่ฉันปลอดภัยไหม และควรทำอะไร?" ใน 2 วินาที
+/// พร้อมชิปขยายดูเขื่อนบางลางและจุดเฝ้าระวังครอบครัวเมื่อต้องการ
+class _MyAreaStatusCard extends StatelessWidget {
+  const _MyAreaStatusCard({
+    required this.provider,
+    required this.drillAmphoe,
+    required this.dam,
+    required this.damExpanded,
+    required this.familyExpanded,
+    required this.onToggleDam,
+    required this.onToggleFamily,
+  });
+
+  final AlertProvider provider;
+  final String? drillAmphoe;
+  final BangLangDamStatus? dam;
+  final bool damExpanded;
+  final bool familyExpanded;
+  final VoidCallback onToggleDam;
+  final VoidCallback onToggleFamily;
+
+  ({String label, String amphoeTh, int level}) _resolveFocusArea(
+    AppStrings strings,
+  ) {
+    final targetAmphoe = drillAmphoe ?? provider.settings.selectedAmphoeTh;
+    if (targetAmphoe != null && targetAmphoe.isNotEmpty) {
+      return (
+        label: strings.amphoePrefixed(targetAmphoe),
+        amphoeTh: targetAmphoe,
+        level: provider.amphoeAlertLevel(targetAmphoe).value,
+      );
+    }
+    var maxLv = 1;
+    var worstAmphoe = 'เมืองยะลา';
+    for (final amp in AppConfig.riskAmphoeTh) {
+      final lv = provider.amphoeAlertLevel(amp).value;
+      if (lv > maxLv) {
+        maxLv = lv;
+        worstAmphoe = amp;
+      }
+    }
+    return (
+      label: strings.get('province_overview_label'),
+      amphoeTh: worstAmphoe,
+      level: maxLv,
+    );
+  }
+
+  Future<void> _toggleVoice(
+    BuildContext context,
+    String placeLabel,
+    String amphoeTh,
+    int level,
+  ) async {
+    final voice = VoiceBriefingService.instance;
+    if (voice.isSpeaking.value) {
+      await voice.stop();
+      return;
+    }
+    final strings = provider.strings;
+    final ampSummary = provider.snapshot?.byAmphoe(amphoeTh);
+    final text = strings.voiceBriefingText(
+      placeLabel: placeLabel,
+      amphoeTh: amphoeTh,
+      level: level,
+      damPercent: dam?.storagePercent,
+      leadTime: ampSummary?.leadTimeHours,
+    );
+    final ok = await voice.speak(text: text, langCode: strings.lang);
+    if (!ok && context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(strings.get('voice_unavailable_snack'))),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final strings = provider.strings;
+    final cs = Theme.of(context).colorScheme;
+    final brightness = Theme.of(context).brightness;
+    final isDark = brightness == Brightness.dark;
+    final focus = _resolveFocusArea(strings);
+    final lv = AlertLevel.fromValue(focus.level);
+    final accentColor = lv.colorFor(brightness);
+    final spill = dam?.spillwayActive ?? false;
+    final familyCount = provider.savedPlaces.length;
+
+    return Container(
+      key: const Key('my_area_status_card'),
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+      decoration: BoxDecoration(
+        color: cs.surface,
+        border: Border(
+          bottom: BorderSide(color: cs.outlineVariant.withValues(alpha: 0.7)),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              Container(
+                width: 10,
+                height: 10,
+                decoration: BoxDecoration(
+                  color: lv.color,
+                  shape: BoxShape.circle,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      strings.get('my_area_status_title'),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        color: cs.onSurfaceVariant,
+                      ),
+                    ),
+                    Text(
+                      focus.label,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w800,
+                        color: cs.onSurface,
+                        height: 1.2,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 6),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: lv.color,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Text(
+                  strings.alertLevelLabel(lv.value),
+                  style: TextStyle(
+                    color: lv.onSolidColor,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 2),
+              ValueListenableBuilder<bool>(
+                valueListenable: VoiceBriefingService.instance.isSpeaking,
+                builder: (context, speaking, _) => IconButton(
+                  key: const Key('my_area_voice_btn'),
+                  constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+                  padding: EdgeInsets.zero,
+                  tooltip: speaking
+                      ? strings.get('voice_stop_btn')
+                      : strings.get('voice_listen_btn'),
+                  onPressed: () => _toggleVoice(
+                    context,
+                    focus.label,
+                    focus.amphoeTh,
+                    focus.level,
+                  ),
+                  icon: Icon(
+                    speaking
+                        ? Icons.stop_circle_outlined
+                        : Icons.volume_up_rounded,
+                    size: 20,
+                    color: cs.primary,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 3),
+          Text(
+            strings.alertLevelAction(lv.value),
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 11.5,
+              fontWeight: FontWeight.w600,
+              color: focus.level >= 3 ? accentColor : cs.onSurfaceVariant,
+              height: 1.25,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              if (dam != null)
+                _CompactDrawerChip(
+                  key: const Key('toggle_dam_drawer'),
+                  icon: Icons.water,
+                  label: dam!.storagePercent != null
+                      ? '${strings.get('dam_title')} ${dam!.storagePercent!.toStringAsFixed(0)}%'
+                      : strings.get('dam_title'),
+                  expanded: damExpanded,
+                  urgent: spill,
+                  isDark: isDark,
+                  onTap: onToggleDam,
+                ),
+              _CompactDrawerChip(
+                key: const Key('toggle_family_drawer'),
+                icon: Icons.family_restroom_outlined,
+                label: familyCount > 0
+                    ? '${strings.get('family_chip_short')} ($familyCount)'
+                    : strings.get('family_chip_short'),
+                expanded: familyExpanded,
+                urgent: false,
+                isDark: isDark,
+                onTap: onToggleFamily,
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _CompactDrawerChip extends StatelessWidget {
+  const _CompactDrawerChip({
+    super.key,
+    required this.icon,
+    required this.label,
+    required this.expanded,
+    required this.urgent,
+    required this.isDark,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final bool expanded;
+  final bool urgent;
+  final bool isDark;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final bg = urgent
+        ? (isDark ? const Color(0xFF7F1D1D) : const Color(0xFFFEE2E2))
+        : (expanded ? cs.primaryContainer : cs.surfaceContainerHighest);
+    final fg = urgent
+        ? (isDark ? const Color(0xFFFEE2E2) : const Color(0xFF991B1B))
+        : (expanded ? cs.onPrimaryContainer : cs.onSurface);
+    final border = urgent
+        ? (isDark ? const Color(0xFFF87171) : const Color(0xFFDC2626))
+        : (expanded ? cs.primary : cs.outlineVariant);
+
+    return Material(
+      color: bg,
+      borderRadius: BorderRadius.circular(18),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(18),
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: border),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 13.5, color: fg),
+              const SizedBox(width: 4),
+              Flexible(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    color: fg,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 2),
+              Icon(
+                expanded ? Icons.expand_less : Icons.expand_more,
+                size: 14,
+                color: fg,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 /// กรอบสถานะเขื่อนบางลาง ด้านบนต่อจากแถบหัวเรื่อง
 class _BangLangDamCard extends StatelessWidget {
   const _BangLangDamCard({required this.dam, required this.strings});
@@ -1755,11 +2113,24 @@ class _DrillBreadcrumbBar extends StatelessWidget {
       }
     }
 
-    final path = drillAmphoe == null
-        ? strings.get('map_province_hint')
-        : drillTumbon == null
-            ? '${strings.get('yala_province')} › ${strings.amphoePrefixed(drillAmphoe!)} (${provider.subdistrictsOf(drillAmphoe!).length} ${strings.get('subdistricts_unit')})'
-            : '${strings.amphoePrefixed(drillAmphoe!)} › ${strings.tumbonName(drillTumbon!, tumbonEn)} (${provider.villagesOf(drillAmphoe!, drillTumbon!).length} ${strings.get('villages_unit')})';
+    final String path;
+    if (drillAmphoe == null) {
+      path = strings.get('map_province_hint');
+    } else if (drillTumbon == null) {
+      final subCount = provider.subdistrictsOf(drillAmphoe!).length;
+      final countSuffix = (subCount == 0 && provider.isLoadingSubdistricts)
+          ? ''
+          : ' ($subCount ${strings.get('subdistricts_unit')})';
+      path =
+          '${strings.get('yala_province')} › ${strings.amphoePrefixed(drillAmphoe!)}$countSuffix';
+    } else {
+      final vilCount = provider.villagesOf(drillAmphoe!, drillTumbon!).length;
+      final countSuffix = (vilCount == 0 && provider.isLoadingVillages)
+          ? ''
+          : ' ($vilCount ${strings.get('villages_unit')})';
+      path =
+          '${strings.amphoePrefixed(drillAmphoe!)} › ${strings.tumbonName(drillTumbon!, tumbonEn)}$countSuffix';
+    }
 
     return Container(
       width: double.infinity,
@@ -1862,6 +2233,15 @@ class _DrillListStrip extends StatelessWidget {
 
     if (drillTumbon == null) {
       final subs = provider.subdistrictsOf(drillAmphoe!);
+      if (subs.isEmpty && provider.isLoadingSubdistricts) {
+        return const Center(
+          child: SizedBox(
+            width: 16,
+            height: 16,
+            child: CircularProgressIndicator(strokeWidth: 2),
+          ),
+        );
+      }
       return ListView.separated(
         scrollDirection: Axis.horizontal,
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
@@ -1887,6 +2267,15 @@ class _DrillListStrip extends StatelessWidget {
     }
 
     final villages = provider.villagesOf(drillAmphoe!, drillTumbon!);
+    if (villages.isEmpty && provider.isLoadingVillages) {
+      return const Center(
+        child: SizedBox(
+          width: 16,
+          height: 16,
+          child: CircularProgressIndicator(strokeWidth: 2),
+        ),
+      );
+    }
     return ListView.separated(
       scrollDirection: Axis.horizontal,
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),

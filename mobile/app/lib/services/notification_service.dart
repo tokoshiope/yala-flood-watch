@@ -19,6 +19,9 @@ class NotificationService {
 
   static const String topicAllYala = 'yala_flood_all';
 
+  /// ภาษาต่างประเทศที่แยก FCM Topic ต่อท้าย `_<lang>` (ภาษาไทยใช้ base topic เดิม 100% backward-compatible)
+  static const Set<String> localizedTopicLanguages = <String>{'ms', 'en', 'zh'};
+
   static const Map<String, String> amphoeTopicMap = {
     'เมืองยะลา': 'yala_flood_mueang_yala',
     'รามัน': 'yala_flood_raman',
@@ -30,26 +33,42 @@ class NotificationService {
     'กาบัง': 'yala_flood_kabang',
   };
 
-  /// แปลงชื่ออำเภอภาษาไทยเป็นชื่อ FCM Topic มาตรฐาน (ASCII)
-  static String topicForAmphoe(String? amphoeTh) {
-    if (amphoeTh == null || amphoeTh.isEmpty) return topicAllYala;
-    return amphoeTopicMap[amphoeTh] ?? topicAllYala;
+  static String _applyLanguageSuffix(String baseTopic, String languageCode) {
+    final normalized = languageCode.trim().toLowerCase();
+    if (localizedTopicLanguages.contains(normalized)) {
+      return '${baseTopic}_$normalized';
+    }
+    return baseTopic;
   }
 
-  /// แปลงรายการอำเภอที่ติดตามทั้งหมด (อำเภอหลัก + จุดครอบครัว) เป็นชุด FCM Topic ที่ไม่ซ้ำกัน
+  /// แปลงชื่ออำเภอภาษาไทยเป็นชื่อ FCM Topic มาตรฐาน (ASCII) พร้อมรองรับภาษา `th`/`ms`/`en`/`zh`
+  static String topicForAmphoe(
+    String? amphoeTh, {
+    String languageCode = 'th',
+  }) {
+    final base = (amphoeTh == null || amphoeTh.isEmpty)
+        ? topicAllYala
+        : (amphoeTopicMap[amphoeTh] ?? topicAllYala);
+    return _applyLanguageSuffix(base, languageCode);
+  }
+
+  /// แปลงรายการอำเภอที่ติดตามทั้งหมด (อำเภอหลัก + จุดครอบครัว) เป็นชุด FCM Topic ที่ไม่ซ้ำกันตามภาษาผู้ใช้
   static Set<String> topicsForAmphoes({
     String? primaryAmphoeTh,
     Iterable<String> extraAmphoes = const <String>[],
+    String languageCode = 'th',
   }) {
     final out = <String>{};
     if (primaryAmphoeTh != null && primaryAmphoeTh.isNotEmpty) {
-      out.add(topicForAmphoe(primaryAmphoeTh));
+      out.add(topicForAmphoe(primaryAmphoeTh, languageCode: languageCode));
     }
     for (final a in extraAmphoes) {
-      if (a.isNotEmpty) out.add(topicForAmphoe(a));
+      if (a.isNotEmpty) {
+        out.add(topicForAmphoe(a, languageCode: languageCode));
+      }
     }
     if (out.isEmpty) {
-      out.add(topicAllYala);
+      out.add(topicForAmphoe(null, languageCode: languageCode));
     }
     return out;
   }
@@ -74,6 +93,8 @@ class NotificationService {
   bool get isReady => _ready;
   bool get isPushConfigured => _pushConfigured;
   Set<String> get activeTopics => Set<String>.unmodifiable(_activeTopics);
+  Set<String> get desiredTopics => Set<String>.unmodifiable(_desiredTopics);
+  bool get desiredPushEnabled => _desiredPushEnabled;
 
   /// ลงทะเบียนตัวนำทางจาก main.dart และระบาย pending navigation ทันทีหากแอปถูกเปิดจากการแตะ Push
   void registerNavigationHandler(
@@ -162,6 +183,7 @@ class NotificationService {
     bool pushEnabled = true,
     String? selectedAmphoeTh,
     Iterable<String> extraAmphoes = const <String>[],
+    String languageCode = 'th',
     SharedPreferences? preferences,
   }) async {
     if (kIsWeb) return;
@@ -170,6 +192,7 @@ class NotificationService {
     _desiredTopics = topicsForAmphoes(
       primaryAmphoeTh: selectedAmphoeTh,
       extraAmphoes: extraAmphoes,
+      languageCode: languageCode,
     );
     if (_activeTopics.isEmpty) {
       _activeTopics = _loadStoredTopics();
@@ -254,6 +277,7 @@ class NotificationService {
     required bool pushEnabled,
     String? selectedAmphoeTh,
     Iterable<String> extraAmphoes = const <String>[],
+    String languageCode = 'th',
     bool forceResync = false,
   }) =>
       syncTopics(
@@ -261,6 +285,7 @@ class NotificationService {
         topics: topicsForAmphoes(
           primaryAmphoeTh: selectedAmphoeTh,
           extraAmphoes: extraAmphoes,
+          languageCode: languageCode,
         ),
         forceResync: forceResync,
       );

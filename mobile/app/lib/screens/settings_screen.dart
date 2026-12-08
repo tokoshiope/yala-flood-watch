@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
@@ -55,6 +57,15 @@ class SettingsScreen extends StatelessWidget {
     final strings = provider.strings;
     final cs = Theme.of(context).colorScheme;
     final amphoes = AppConfig.riskAmphoeTh;
+    if (settings.selectedAmphoeTh != null &&
+        provider.subdistricts.isEmpty &&
+        !provider.isLoadingSubdistricts) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (context.mounted) {
+          unawaited(provider.ensureSubdistrictsLoaded());
+        }
+      });
+    }
     final tumbons = <String>[...provider.tumbonsInSelectedAmphoe];
     if (settings.selectedTumbonTh != null &&
         !tumbons.contains(settings.selectedTumbonTh)) {
@@ -81,7 +92,7 @@ class SettingsScreen extends StatelessWidget {
             ],
             onChanged: (value) {
               if (value != null) {
-                provider.updateSettings(settings.copyWith(languageCode: value));
+                provider.setLanguage(value);
               }
             },
           ),
@@ -198,6 +209,7 @@ class SettingsScreen extends StatelessWidget {
               if (value == null) {
                 provider.updateSettings(settings.clearAmphoe());
               } else {
+                unawaited(provider.ensureSubdistrictsLoaded());
                 provider.updateSettings(
                   settings.copyWith(selectedAmphoeTh: value, clearTumbon: true),
                 );

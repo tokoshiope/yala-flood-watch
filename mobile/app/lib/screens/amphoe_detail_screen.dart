@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
@@ -24,6 +26,17 @@ class AmphoeDetailScreen extends StatefulWidget {
 class _AmphoeDetailScreenState extends State<AmphoeDetailScreen> {
   final TextEditingController _searchController = TextEditingController();
   String _query = '';
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final provider = context.read<AlertProvider>();
+      unawaited(provider.ensureSubdistrictsLoaded());
+      unawaited(provider.ensureVillagesAndZonesLoaded());
+    });
+  }
 
   @override
   void dispose() {

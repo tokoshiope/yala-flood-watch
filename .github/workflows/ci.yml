@@ -24,6 +24,7 @@ jobs:
           python-version: "3.12"
           cache: pip
       - run: pip install -r backend/requirements.txt
+      - run: python3 -m compileall -q backend/pipeline.py backend/publish_supabase.py backend/notify_fcm.py backend/tests
       - run: pytest -v backend/tests
 
   flutter-tests:

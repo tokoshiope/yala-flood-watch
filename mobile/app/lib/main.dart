@@ -10,7 +10,6 @@ import 'package:yala_flood_app/screens/app_shell.dart';
 import 'package:yala_flood_app/screens/emergency_screen.dart';
 import 'package:yala_flood_app/screens/settings_screen.dart';
 import 'package:yala_flood_app/screens/station_detail_screen.dart';
-import 'package:yala_flood_app/screens/stations_screen.dart';
 import 'package:yala_flood_app/services/deep_link_service.dart';
 import 'package:yala_flood_app/services/local_store.dart';
 import 'package:yala_flood_app/services/notification_service.dart';
@@ -42,6 +41,7 @@ Future<void> main() async {
       pushEnabled: savedSettings.pushEnabled,
       selectedAmphoeTh: savedSettings.selectedAmphoeTh,
       extraAmphoes: savedPlaces.map((p) => p.amphoeTh),
+      languageCode: savedSettings.languageCode,
       preferences: preferences,
     ),
   );
@@ -201,9 +201,18 @@ class _YalaFloodAppState extends State<YalaFloodApp>
           settings,
         );
       case '/alerts':
-        return _materialRoute(const AlertsScreen(), settings);
+        return _materialRoute(
+          const AlertsScreen(initialSegment: StatusSegment.districts),
+          settings,
+        );
       case '/stations':
-        return _materialRoute(const StationsScreen(), settings);
+        return _materialRoute(
+          const AppShell(
+            initialIndex: 1,
+            initialStatusSegment: StatusSegment.stations,
+          ),
+          settings,
+        );
       case '/sos':
         return _materialRoute(
           const EmergencyScreen(initialSegment: EmergencySegment.contacts),

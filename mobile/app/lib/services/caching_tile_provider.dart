@@ -84,9 +84,13 @@ class CachingTileProvider extends TileProvider {
     this.userAgent = AppConfig.tileUserAgent,
     this.allowTestTransparentFallback = true,
     this.enableDiskCacheInTest = false,
+    this.defaultRateLimitBackoff = const Duration(seconds: 60),
+    this.maxRateLimitBackoff = const Duration(seconds: 300),
+    DateTime Function()? clock,
     http.Client? client,
     Map<String, String>? headers,
   })  : _client = client ?? http.Client(),
+        _clock = clock ?? DateTime.now,
         super(
           headers: <String, String>{
             'User-Agent': userAgent,
@@ -106,6 +110,8 @@ class CachingTileProvider extends TileProvider {
   final int maxCachedTiles;
   final String? fallbackUrlTemplate;
   final String userAgent;
+  final Duration defaultRateLimitBackoff;
+  final Duration maxRateLimitBackoff;
 
   /// Only applies when `FLUTTER_TEST` is set in environment (widget tests).
   /// In production (`!isFlutterTestEnv`), failed tiles ALWAYS throw [TileLoadException].
@@ -116,8 +122,37 @@ class CachingTileProvider extends TileProvider {
   final bool enableDiskCacheInTest;
 
   final http.Client _client;
+  final DateTime Function() _clock;
   int _writesSinceEvict = 0;
   bool _evicting = false;
+  DateTime? _rateLimitedUntil;
+
+  /// True while polite HTTP 429/503 backoff is active (prevents hammering OSM servers).
+  bool get isRateLimited =>
+      _rateLimitedUntil != null && _clock().isBefore(_rateLimitedUntil!);
+
+  DateTime? get rateLimitedUntil => _rateLimitedUntil;
+
+  @visibleForTesting
+  void resetRateLimitBackoff() {
+    _rateLimitedUntil = null;
+  }
+
+  void _recordRateLimit(http.Response resp) {
+    var backoff = defaultRateLimitBackoff;
+    final retryAfterRaw = resp.headers['retry-after']?.trim();
+    if (retryAfterRaw != null && retryAfterRaw.isNotEmpty) {
+      final seconds = int.tryParse(retryAfterRaw);
+      if (seconds != null && seconds > 0) {
+        final clamped = seconds.clamp(10, maxRateLimitBackoff.inSeconds);
+        backoff = Duration(seconds: clamped);
+      }
+    }
+    final until = _clock().add(backoff);
+    if (_rateLimitedUntil == null || until.isAfter(_rateLimitedUntil!)) {
+      _rateLimitedUntil = until;
+    }
+  }
 
   String? _buildFallbackUrl(TileCoordinates coordinates, TileLayer options) {
     final tpl = fallbackUrlTemplate;
@@ -154,6 +189,8 @@ class CachingTileProvider extends TileProvider {
       client: _client,
       headers: effectiveHeaders,
       onTileWritten: _maybeEvictAsync,
+      isRateLimited: () => isRateLimited,
+      onRateLimited: _recordRateLimit,
       allowTestTransparentFallback: allowTestTransparentFallback,
       enableDiskCacheInTest: enableDiskCacheInTest,
     );
@@ -204,6 +241,8 @@ class _DiskCachedTileImage extends ImageProvider<_DiskCachedTileImage> {
     required this.client,
     required this.headers,
     required this.onTileWritten,
+    required this.isRateLimited,
+    required this.onRateLimited,
     required this.allowTestTransparentFallback,
     required this.enableDiskCacheInTest,
   });
@@ -214,6 +253,8 @@ class _DiskCachedTileImage extends ImageProvider<_DiskCachedTileImage> {
   final http.Client client;
   final Map<String, String> headers;
   final VoidCallback onTileWritten;
+  final bool Function() isRateLimited;
+  final void Function(http.Response response) onRateLimited;
   final bool allowTestTransparentFallback;
   final bool enableDiskCacheInTest;
 
@@ -272,38 +313,45 @@ class _DiskCachedTileImage extends ImageProvider<_DiskCachedTileImage> {
     }
 
     // 2. Fetch over HTTPS from primary URL, then optional fallback URL(s)
-    for (final candidateUrl in urls) {
-      final uri = Uri.tryParse(candidateUrl);
-      if (uri == null || uri.scheme != 'https') continue;
-      try {
-        final resp = await client
-            .get(uri, headers: headers)
-            .timeout(const Duration(seconds: 8));
-        if (resp.statusCode == 200 && isValidTileImageBytes(resp.bodyBytes)) {
-          final bytes = resp.bodyBytes;
-          final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
-          final codec = await decode(buffer);
-          if (!kIsWeb) {
-            if (enableDiskCacheInTest) {
-              final ok = await disk.writeTileFile(
-                cacheSubdir,
-                cacheFilename,
-                bytes,
-                allowInTest: true,
-              );
-              if (ok) onTileWritten();
-            } else {
-              unawaited(
-                disk.writeTileFile(cacheSubdir, cacheFilename, bytes).then((ok) {
-                  if (ok) onTileWritten();
-                }),
-              );
-            }
+    // Skip network calls while polite HTTP 429/503 backoff window is active.
+    if (!isRateLimited()) {
+      for (final candidateUrl in urls) {
+        final uri = Uri.tryParse(candidateUrl);
+        if (uri == null || uri.scheme != 'https') continue;
+        try {
+          final resp = await client
+              .get(uri, headers: headers)
+              .timeout(const Duration(seconds: 8));
+          if (resp.statusCode == 429 || resp.statusCode == 503) {
+            onRateLimited(resp);
+            break;
           }
-          return codec;
+          if (resp.statusCode == 200 && isValidTileImageBytes(resp.bodyBytes)) {
+            final bytes = resp.bodyBytes;
+            final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
+            final codec = await decode(buffer);
+            if (!kIsWeb) {
+              if (enableDiskCacheInTest) {
+                final ok = await disk.writeTileFile(
+                  cacheSubdir,
+                  cacheFilename,
+                  bytes,
+                  allowInTest: true,
+                );
+                if (ok) onTileWritten();
+              } else {
+                unawaited(
+                  disk.writeTileFile(cacheSubdir, cacheFilename, bytes).then((ok) {
+                    if (ok) onTileWritten();
+                  }),
+                );
+              }
+            }
+            return codec;
+          }
+        } catch (_) {
+          // Non-200 / invalid bytes / timeout / decode error -> try next URL
         }
-      } catch (_) {
-        // Non-200 / invalid bytes / timeout / decode error -> try next URL
       }
     }
 

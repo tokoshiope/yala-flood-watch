@@ -34,6 +34,80 @@ class SectionHeader extends StatelessWidget {
   }
 }
 
+/// แบนเนอร์แจ้งเตือนความปลอดภัยเมื่อข้อมูล Snapshot เก่ากว่า 2 ชั่วโมง (WCAG AA Light & Dark)
+class StaleDataSafetyBanner extends StatelessWidget {
+  const StaleDataSafetyBanner({
+    super.key,
+    required this.strings,
+    required this.age,
+    this.compact = false,
+  });
+
+  final AppStrings strings;
+  final Duration age;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final severe = age.inHours >= 6;
+    final bg = severe
+        ? (isDark ? const Color(0xFF3F1215) : const Color(0xFFFEF2F2))
+        : (isDark ? const Color(0xFF451A03) : const Color(0xFFFFFBEB));
+    final border = severe
+        ? (isDark ? const Color(0xFFF87171) : const Color(0xFFDC2626))
+        : (isDark ? const Color(0xFFFBBF24) : const Color(0xFFD97706));
+    final fg = severe
+        ? (isDark ? const Color(0xFFFEE2E2) : const Color(0xFF7F1D1D))
+        : (isDark ? const Color(0xFFFEF3C7) : const Color(0xFF78350F));
+    final iconColor = severe
+        ? (isDark ? const Color(0xFFFCA5A5) : const Color(0xFFB91C1C))
+        : (isDark ? const Color(0xFFFCD34D) : const Color(0xFFB45309));
+
+    return Container(
+      key: const Key('stale_data_safety_banner'),
+      width: double.infinity,
+      margin: compact ? EdgeInsets.zero : const EdgeInsets.only(bottom: 10),
+      padding: EdgeInsets.symmetric(
+        horizontal: 12,
+        vertical: compact ? 7 : 9,
+      ),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: compact ? BorderRadius.zero : BorderRadius.circular(12),
+        border: compact
+            ? Border(bottom: BorderSide(color: border, width: 1.4))
+            : Border.all(color: border, width: 1.4),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(top: 1),
+            child: Icon(
+              Icons.schedule_outlined,
+              size: 18,
+              color: iconColor,
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              strings.staleDataBannerMessage(age),
+              style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w800,
+                height: 1.35,
+                color: fg,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 /// แบนเนอร์แจ้งเตือนโหมดออฟไลน์พร้อมเวลาอัปเดตล่าสุด
 class OfflineStatusBanner extends StatelessWidget {
   const OfflineStatusBanner({

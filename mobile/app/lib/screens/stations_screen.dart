@@ -16,7 +16,11 @@ import 'package:yala_flood_app/widgets/flood_status_widgets.dart';
 ///    - สถานีระดับ ≥ 2 แสดงเปิดเสมอ ห้ามย่อซ่อน
 ///    - สถานีระดับ 1 ปกติ สามารถย่อ/ขยายกลุ่มได้
 class StationsScreen extends StatefulWidget {
-  const StationsScreen({super.key});
+  const StationsScreen({super.key, this.embedded = false});
+
+  /// When true, renders only the scrollable body without Scaffold/AppBar
+  /// so it can be embedded inside [AlertsScreen]'s Stations segment.
+  final bool embedded;
 
   @override
   State<StationsScreen> createState() => _StationsScreenState();
@@ -108,6 +112,108 @@ class _StationsScreenState extends State<StationsScreen> {
     final normalExpanded =
         _normalStationsExpandedOverride ?? elevatedStations.isEmpty;
 
+    final listBody = ListView(
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 28),
+      children: [
+        if (hasCritical) ...[
+          CriticalAlertStrip(
+            criticalAmphoes: criticalAmphoes,
+            criticalStations: criticalStations,
+            strings: strings,
+            onTapAmphoe: (amp) => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => AmphoeDetailScreen(amphoeTh: amp.amphoeTh),
+              ),
+            ),
+            onTapStation: (st) => _openStation(context, provider, st),
+          ),
+          const SizedBox(height: 10),
+        ],
+        if (!widget.embedded &&
+            provider.isSnapshotAged &&
+            provider.snapshotAge != null)
+          StaleDataSafetyBanner(
+            strings: strings,
+            age: provider.snapshotAge!,
+          ),
+        if (provider.isOffline)
+          OfflineStatusBanner(
+            strings: strings,
+            lastUpdated: provider.lastUpdated,
+          ),
+
+        // 3. สถานีที่ปักหมุดไว้ (#5)
+        if (pinnedStations.isNotEmpty) ...[
+          SectionHeader(
+            icon: Icons.push_pin,
+            title:
+                '${strings.get('pinned_stations_section')} (${pinnedStations.length})',
+          ),
+          const SizedBox(height: 6),
+          for (final station in pinnedStations)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: StationRowCard(
+                station: station,
+                strings: strings,
+                pinned: true,
+                onTogglePin: () => _togglePin(context, provider, station),
+                onTap: () => _openStation(context, provider, station),
+              ),
+            ),
+          const SizedBox(height: 8),
+        ],
+
+        // 4. สถานีวัดระดับน้ำทั้งหมด + Smart Collapse
+        SectionHeader(
+          icon: Icons.water_outlined,
+          title:
+              '${strings.get('latest_stations')} (${provider.stations.length} ${strings.get('stations_unit')})',
+        ),
+        const SizedBox(height: 6),
+        // ระดับ >= 2 แสดงเปิดเสมอ ห้ามย่อซ่อน
+        for (final station in elevatedStations)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: StationRowCard(
+              station: station,
+              strings: strings,
+              pinned: false,
+              onTogglePin: () => _togglePin(context, provider, station),
+              onTap: () => _openStation(context, provider, station),
+            ),
+          ),
+
+        if (normalStations.isNotEmpty) ...[
+          SmartCollapseToggleHeader(
+            key: const Key('toggle_normal_stations'),
+            title:
+                '${strings.get('normal_stations_group')} (${normalStations.length} ${strings.get('stations_unit')})',
+            expanded: normalExpanded,
+            strings: strings,
+            onToggle: () => setState(
+              () => _normalStationsExpandedOverride = !normalExpanded,
+            ),
+          ),
+          const SizedBox(height: 8),
+          if (normalExpanded)
+            for (final station in normalStations)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: StationRowCard(
+                  station: station,
+                  strings: strings,
+                  pinned: false,
+                  onTogglePin: () => _togglePin(context, provider, station),
+                  onTap: () => _openStation(context, provider, station),
+                ),
+              ),
+        ],
+      ],
+    );
+
+    if (widget.embedded) return listBody;
+
     return Scaffold(
       appBar: AppBar(
         title: Text(strings.get('stations_title')),
@@ -121,98 +227,7 @@ class _StationsScreenState extends State<StationsScreen> {
           ),
         ],
       ),
-      body: ListView(
-        padding: const EdgeInsets.fromLTRB(12, 8, 12, 28),
-        children: [
-          if (hasCritical) ...[
-            CriticalAlertStrip(
-              criticalAmphoes: criticalAmphoes,
-              criticalStations: criticalStations,
-              strings: strings,
-              onTapAmphoe: (amp) => Navigator.of(context).push(
-                MaterialPageRoute<void>(
-                  builder: (_) => AmphoeDetailScreen(amphoeTh: amp.amphoeTh),
-                ),
-              ),
-              onTapStation: (st) => _openStation(context, provider, st),
-            ),
-            const SizedBox(height: 10),
-          ],
-          if (provider.isOffline)
-            OfflineStatusBanner(
-              strings: strings,
-              lastUpdated: provider.lastUpdated,
-            ),
-
-          // 3. สถานีที่ปักหมุดไว้ (#5)
-          if (pinnedStations.isNotEmpty) ...[
-            SectionHeader(
-              icon: Icons.push_pin,
-              title:
-                  '${strings.get('pinned_stations_section')} (${pinnedStations.length})',
-            ),
-            const SizedBox(height: 6),
-            for (final station in pinnedStations)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 8),
-                child: StationRowCard(
-                  station: station,
-                  strings: strings,
-                  pinned: true,
-                  onTogglePin: () => _togglePin(context, provider, station),
-                  onTap: () => _openStation(context, provider, station),
-                ),
-              ),
-            const SizedBox(height: 8),
-          ],
-
-          // 4. สถานีวัดระดับน้ำทั้งหมด + Smart Collapse
-          SectionHeader(
-            icon: Icons.water_outlined,
-            title:
-                '${strings.get('latest_stations')} (${provider.stations.length} ${strings.get('stations_unit')})',
-          ),
-          const SizedBox(height: 6),
-          // ระดับ >= 2 แสดงเปิดเสมอ ห้ามย่อซ่อน
-          for (final station in elevatedStations)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 8),
-              child: StationRowCard(
-                station: station,
-                strings: strings,
-                pinned: false,
-                onTogglePin: () => _togglePin(context, provider, station),
-                onTap: () => _openStation(context, provider, station),
-              ),
-            ),
-
-          if (normalStations.isNotEmpty) ...[
-            SmartCollapseToggleHeader(
-              key: const Key('toggle_normal_stations'),
-              title:
-                  '${strings.get('normal_stations_group')} (${normalStations.length} ${strings.get('stations_unit')})',
-              expanded: normalExpanded,
-              strings: strings,
-              onToggle: () => setState(
-                () => _normalStationsExpandedOverride = !normalExpanded,
-              ),
-            ),
-            const SizedBox(height: 8),
-            if (normalExpanded)
-              for (final station in normalStations)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 8),
-                  child: StationRowCard(
-                    station: station,
-                    strings: strings,
-                    pinned: false,
-                    onTogglePin: () => _togglePin(context, provider, station),
-                    onTap: () => _openStation(context, provider, station),
-                  ),
-                ),
-          ],
-        ],
-      ),
+      body: listBody,
     );
   }
 }

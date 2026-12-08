@@ -83,7 +83,10 @@ class DeepLinkService {
   }
 
   void dispose() {
-    _subscription?.cancel();
+    final sub = _subscription;
     _subscription = null;
+    if (sub != null) {
+      unawaited(sub.cancel().catchError((Object _) {}));
+    }
   }
 }

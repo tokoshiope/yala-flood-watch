@@ -231,7 +231,12 @@ void main() {
     });
 
     testWidgets('Lv 1 amphoe card hides village list; tapping opens AmphoeDetailScreen with ALL villages (not capped at 10)', (tester) async {
-      final provider = (await tester.runAsync(() => _createLoadedProvider()))!;
+      final provider = (await tester.runAsync(() async {
+        final p = await _createLoadedProvider();
+        await p.ensureSubdistrictsLoaded();
+        await p.ensureVillagesAndZonesLoaded();
+        return p;
+      }))!;
       addTearDown(provider.dispose);
 
       await tester.pumpWidget(
@@ -435,7 +440,7 @@ void main() {
       expect(tester.widget<StationMarker>(markerFinder).selected, isFalse);
       // ยังอยู่ที่มุมมองระดับจังหวัด (ไม่ทะลุไป drill-down เข้าอำเภอในจังหวะเดียวกัน)
       expect(
-        find.text(const AppStrings('th').get('map_province_hint')),
+        find.byKey(const Key('my_area_status_card')),
         findsOneWidget,
       );
       expect(
@@ -510,7 +515,7 @@ void main() {
   group('Phase A+B — 375x812 @ 1.35x Light & Dark 0 RenderFlex Overflow Regression', () {
     for (final brightness in const [Brightness.light, Brightness.dark]) {
       testWidgets(
-        'AppShell (5 tabs), StationsScreen, EmergencyScreen, AmphoeDetailScreen & SettingsScreen render with 0 overflow (${brightness.name})',
+        'AppShell (4 tabs), StationsScreen, EmergencyScreen, AmphoeDetailScreen & SettingsScreen render with 0 overflow (${brightness.name})',
         (tester) async {
           tester.view.physicalSize = const ui.Size(375, 812);
           tester.view.devicePixelRatio = 1.0;

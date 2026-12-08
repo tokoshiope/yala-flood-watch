@@ -454,23 +454,24 @@ def test_notify_fcm_topic_parity_cooldown_and_tamper_fail_closed(tmp_path):
     t0 = 1_700_000_000.0
     msgs = N.build_fcm_messages(snap, {}, now_ts=t0)
     topics = {m["message"]["topic"] for m in msgs}
-    assert topics == {"yala_flood_mueang_yala", "yala_flood_all"}
+    expected_topics = {
+        *(N.topic_for_amphoe("เมืองยะลา", lang) for lang in N.SUPPORTED_PUSH_LANGUAGES),
+        *(N.topic_all_for_lang(lang) for lang in N.SUPPORTED_PUSH_LANGUAGES),
+    }
+    assert topics == expected_topics
     for m in msgs:
         text = m["message"]["notification"]["title"] + m["message"]["notification"]["body"]
         assert "formula" not in text.lower()
         assert "48.5" not in text
 
-    # Same level within 15 minutes -> suppressed by 30-min cooldown
-    state = {
-        "yala_flood_mueang_yala": {"level": 3, "sent_at": t0},
-        "yala_flood_all": {"level": 3, "sent_at": t0},
-    }
+    # Same level within 15 minutes -> suppressed by severity-aware cooldown (all 4 languages)
+    state = N.reconcile_state(snap, {}, msgs, now_ts=t0)
     assert N.build_fcm_messages(snap, state, now_ts=t0 + 15 * 60) == []
 
     # Escalation to level 4 after 5 minutes -> bypasses cooldown immediately
     snap["amphoes"][0]["assessment"]["level"] = 4
     esc_msgs = N.build_fcm_messages(snap, state, now_ts=t0 + 5 * 60)
-    assert len(esc_msgs) == 2
+    assert len(esc_msgs) == 2 * len(N.SUPPORTED_PUSH_LANGUAGES)
 
     # HIGH-2 regression: After 2-hour hysteresis window expires, a prior Level 5 event
     # MUST NOT permanently suppress a new Level 2–3 flood warning in a later storm.

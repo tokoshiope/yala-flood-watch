@@ -1369,6 +1369,50 @@ class AppStrings {
       'zh': '移除',
       'ms': 'Padam',
     },
+
+    // ── v1.0.4 Stale-Data Safety Banner, 4-Tab Segments & Calm My Area Card ─
+    'stale_data_banner_title': {
+      'th': 'ข้อมูลเก่ากว่า {hours} ชม.',
+      'en': 'Data older than {hours} hrs',
+      'zh': '数据已超过 {hours} 小时未更新',
+      'ms': 'Data melebihi {hours} jam tidak dikemas kini',
+    },
+    'stale_data_banner_body': {
+      'th': 'โปรดติดตามประกาศ ปภ.ยะลา (1784 / 073-203559) ประกอบ',
+      'en': 'Please follow Yala DDPM advisories (1784 / 073-203559)',
+      'zh': '请同时关注也拉防灾减灾局公告（1784 / 073-203559）',
+      'ms': 'Sila rujuk pengumuman rasmi DDPM Yala (1784 / 073-203559)',
+    },
+    'status_seg_districts': {
+      'th': 'สถานการณ์อำเภอ',
+      'en': 'Districts',
+      'zh': '各县汛情',
+      'ms': 'Daerah',
+    },
+    'status_seg_stations': {
+      'th': 'สถานีน้ำ 14 แห่ง',
+      'en': '14 Stations',
+      'zh': '14座水位站',
+      'ms': '14 Stesen',
+    },
+    'my_area_status_title': {
+      'th': 'สถานะพื้นที่ฉัน',
+      'en': 'My Area Status',
+      'zh': '我的区域状态',
+      'ms': 'Status Kawasan Saya',
+    },
+    'province_overview_label': {
+      'th': 'ภาพรวมทั้ง จ.ยะลา',
+      'en': 'Yala Overview',
+      'zh': '也拉全府概览',
+      'ms': 'Ringkasan Yala',
+    },
+    'family_chip_short': {
+      'th': 'ครอบครัว',
+      'en': 'Family',
+      'zh': '家人',
+      'ms': 'Keluarga',
+    },
   };
 
   // ── 8 Amphoes ──────────────────────────────────────────────────────────
@@ -1675,6 +1719,14 @@ class AppStrings {
       'ms': 'Pemantauan Biasa',
     },
   };
+
+  /// ข้อความแบนเนอร์เตือนความปลอดภัยเมื่อข้อมูล Snapshot เก่าเกิน 2 ชั่วโมง (ครบ 4 ภาษา)
+  String staleDataBannerMessage(Duration age) {
+    final hours = age.inHours < 2 ? 2 : age.inHours;
+    final prefix = get('stale_data_banner_title').replaceAll('{hours}', '$hours');
+    final body = get('stale_data_banner_body');
+    return '$prefix — $body';
+  }
 
   String get(String key) => _dict[key]?[lang] ?? _dict[key]?['th'] ?? key;
 

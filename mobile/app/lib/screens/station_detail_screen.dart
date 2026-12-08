@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
@@ -34,6 +35,7 @@ class _StationDetailScreenState extends State<StationDetailScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       final provider = context.read<AlertProvider>();
+      unawaited(provider.ensureVillagesAndZonesLoaded());
       final station = provider.stationByCode(widget.stationCode);
       if (station != null) {
         provider.loadStationHistory7d(station);

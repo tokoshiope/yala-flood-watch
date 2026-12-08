@@ -1,38 +1,52 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
+import 'package:yala_flood_app/l10n/app_strings.dart';
 import 'package:yala_flood_app/screens/alerts_screen.dart';
 import 'package:yala_flood_app/screens/emergency_screen.dart';
 import 'package:yala_flood_app/screens/home_screen.dart';
 import 'package:yala_flood_app/screens/settings_screen.dart';
-import 'package:yala_flood_app/screens/stations_screen.dart';
 import 'package:yala_flood_app/state/alert_provider.dart';
 
-/// กรอบแอพหลัก: แถบนำทางด้านล่าง 5 แท็บตาม iOS HIG
-/// 1) แผนที่ · 2) สถานการณ์ · 3) สถานีน้ำ · 4) ฉุกเฉิน (เบอร์โทร + ศูนย์พักพิง) · 5) ตั้งค่า
+/// กรอบแอพหลัก: แถบนำทางด้านล่าง 4 แท็บที่เรียบง่ายและชัดเจน
+/// 0) แผนที่ · 1) สถานการณ์ (อำเภอ + สถานีน้ำ 14 แห่ง) · 2) ฉุกเฉิน (เบอร์โทร + ศูนย์พักพิง) · 3) ตั้งค่า
 class AppShell extends StatefulWidget {
-  const AppShell({super.key});
+  const AppShell({
+    super.key,
+    this.initialIndex = 0,
+    this.initialStatusSegment = StatusSegment.districts,
+  });
+
+  final int initialIndex;
+  final StatusSegment initialStatusSegment;
 
   @override
   State<AppShell> createState() => _AppShellState();
 }
 
 class _AppShellState extends State<AppShell> {
-  int _index = 0;
+  late int _index;
+  late List<Widget> _screens;
 
-  static const List<Widget> _screens = <Widget>[
-    HomeScreen(),
-    AlertsScreen(),
-    StationsScreen(),
-    EmergencyScreen(),
-    SettingsScreen(),
-  ];
+  @override
+  void initState() {
+    super.initState();
+    _index = widget.initialIndex.clamp(0, 3);
+    _screens = <Widget>[
+      const HomeScreen(),
+      AlertsScreen(initialSegment: widget.initialStatusSegment),
+      const EmergencyScreen(),
+      const SettingsScreen(),
+    ];
+  }
 
   @override
   Widget build(BuildContext context) {
-    final provider = context.watch<AlertProvider>();
-    final strings = provider.strings;
-    final unread = provider.unreadCount;
+    final langCode = context.select<AlertProvider, String>(
+      (p) => p.settings.languageCode,
+    );
+    final unread = context.select<AlertProvider, int>((p) => p.unreadCount);
+    final strings = AppStrings(langCode);
 
     return Scaffold(
       body: IndexedStack(index: _index, children: _screens),
@@ -57,11 +71,6 @@ class _AppShellState extends State<AppShell> {
               child: const Icon(Icons.analytics),
             ),
             label: strings.get('tab_alerts'),
-          ),
-          NavigationDestination(
-            icon: const Icon(Icons.water_outlined),
-            selectedIcon: const Icon(Icons.water),
-            label: strings.get('tab_stations'),
           ),
           NavigationDestination(
             icon: Container(

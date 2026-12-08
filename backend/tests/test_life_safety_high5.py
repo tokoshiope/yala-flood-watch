@@ -239,7 +239,7 @@ def test_high4_fcm_payload_has_apns_expiration_android_ttl_and_event_meta():
         ],
     }
     msgs = NF.build_fcm_messages(snapshot, {}, now_ts=now_ts)
-    assert len(msgs) == 2  # mueang_yala + all
+    assert len(msgs) == 2 * len(NF.SUPPORTED_PUSH_LANGUAGES)  # (mueang_yala + all) × 4 langs
     m = msgs[0]["message"]
     assert m["apns"]["headers"]["apns-expiration"] == str(int(now_ts + NF.FCM_TTL_SECONDS))
     assert m["android"]["ttl"] == f"{NF.FCM_TTL_SECONDS}s"

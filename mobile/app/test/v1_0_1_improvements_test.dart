@@ -161,7 +161,11 @@ void main() {
     });
 
     testWidgets('StationDetailScreen เน้นระยะเหลือถึงตลิ่ง + กราฟย้อนหลัง 7 วัน + สลับช่วง 24 ชม./3 วัน/7 วัน + หมู่บ้านรอบสถานี', (tester) async {
-      final provider = await tester.runAsync(() => _buildLoadedProvider());
+      final provider = await tester.runAsync(() async {
+        final p = await _buildLoadedProvider();
+        await p.ensureVillagesAndZonesLoaded();
+        return p;
+      });
       final station = provider!.stations.firstWhere((s) => s.remainingToBank != null);
 
       await tester.pumpWidget(
