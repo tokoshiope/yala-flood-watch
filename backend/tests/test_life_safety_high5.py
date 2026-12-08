@@ -385,7 +385,7 @@ def _make_prev_dam_snapshot(fetched_at: datetime, *, spillway_active: bool = Tru
             "release_daily": 22.0,
             "spilled_mcm": 4.5 if spillway_active else 0.0,
             "spillway_active": spillway_active,
-            "hourly_datetime": fetched_at.strftime("%Y-%m-%d %H:%M:%S"),
+            "hourly_observed_at": fetched_at.strftime("%Y-%m-%d %H:%M:%S"),
             "dam_fetched_at": fetched_iso,
             "stale": False,
         },

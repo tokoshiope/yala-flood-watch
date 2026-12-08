@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:yala_flood_app/config/app_config.dart';
 import 'package:yala_flood_app/services/local_store.dart';
 import 'package:yala_flood_app/services/notification_service.dart';
+import 'package:yala_flood_app/services/sha256_util.dart';
 import 'package:yala_flood_app/services/snapshot_service.dart';
 
 Map<String, dynamic> _validSnapshotMap({
@@ -89,8 +90,17 @@ void main() {
       SharedPreferences.setMockInitialValues({});
       final prefs = await SharedPreferences.getInstance();
       final validBody = jsonEncode(_validSnapshotMap(hash: 'goodhash999'));
-      final badManifest = jsonEncode({'content_hash': 'tampered_hash'});
-      final goodManifest = jsonEncode({'content_hash': 'goodhash999'});
+      final validSha = sha256Hex(utf8.encode(validBody));
+      final badManifest = jsonEncode({
+        'schema_version': 2,
+        'content_hash': 'tampered_hash',
+        'snapshot_sha256': validSha,
+      });
+      final goodManifest = jsonEncode({
+        'schema_version': 2,
+        'content_hash': 'goodhash999',
+        'snapshot_sha256': validSha,
+      });
 
       // Case 1: hash mismatch → fail-closed (does not overwrite cache)
       final tamperedClient = MockClient((request) async {

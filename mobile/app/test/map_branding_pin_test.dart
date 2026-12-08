@@ -88,6 +88,7 @@ Future<AlertProvider> _createTestProvider({
     if (req.url.path.endsWith('/manifest.json')) {
       return http.Response(
         jsonEncode({
+          'schema_version': 2,
           'content_hash': hash,
           'snapshot_sha256': sha,
         }),

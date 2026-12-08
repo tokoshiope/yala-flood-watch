@@ -19,6 +19,7 @@ import 'package:yala_flood_app/screens/emergency_screen.dart';
 import 'package:yala_flood_app/services/caching_tile_provider.dart';
 import 'package:yala_flood_app/services/local_store.dart';
 import 'package:yala_flood_app/services/notification_service.dart';
+import 'package:yala_flood_app/services/sha256_util.dart';
 import 'package:yala_flood_app/services/snapshot_service.dart';
 import 'package:yala_flood_app/services/thai_water_service.dart';
 import 'package:yala_flood_app/services/voice_briefing_service.dart';
@@ -44,8 +45,13 @@ void main() {
       SharedPreferences.setMockInitialValues({});
       final prefs = await SharedPreferences.getInstance();
       final snapJson = _buildValidSnapshotJson(generatedAt: DateTime.now());
+      final snapBody = jsonEncode(snapJson);
       final hash = snapJson['content_hash'].toString();
-      final manifestJson = {'content_hash': hash};
+      final manifestJson = {
+        'schema_version': 2,
+        'content_hash': hash,
+        'snapshot_sha256': sha256Hex(utf8.encode(snapBody)),
+      };
 
       var thaiWaterHits = 0;
       final waterClient = MockClient((req) async {
