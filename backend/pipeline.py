@@ -71,6 +71,7 @@ DAM_DAILY_STALE_HOURS = 48
 WEATHER_REUSE_CACHE_MINUTES = 30
 WEATHER_FALLBACK_MAX_AGE_MINUTES = 360
 RAIN_FALLBACK_MAX_AGE_MINUTES = 180
+DAM_FALLBACK_MAX_AGE_MINUTES = 180
 YALA_BBOX = (5.5, 7.2, 100.5, 101.9)  # lat_min, lat_max, lon_min, lon_max
 ICT = ZoneInfo("Asia/Bangkok")  # UTC+7
 USER_AGENT = "yala-flood-watch-pipeline/5.0 (+civic-open-data)"
@@ -1699,6 +1700,30 @@ def _send_ops_signal(
     return sent
 
 
+def _send_ops_degraded_alert(
+    *,
+    summary: str,
+    alert_webhook_url: str | None = None,
+) -> bool:
+    """Best-effort, non-fatal HTTPS ops warning when Tier A-Secondary exceeds carry-forward cap."""
+    wh = (alert_webhook_url if alert_webhook_url is not None else os.environ.get("OPS_ALERT_WEBHOOK_URL", "")).strip()
+    if not wh.startswith("https://"):
+        return False
+    try:
+        requests.post(
+            wh,
+            json={
+                "text": f"[Yala Flood Alert][DEGRADED] {summary}",
+                "content": f"[Yala Flood Alert][DEGRADED] {summary}",
+            },
+            headers={"User-Agent": USER_AGENT, "Content-Type": "application/json"},
+            timeout=8,
+        )
+        return True
+    except Exception:
+        return False
+
+
 def _atomic_write(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + f".{os.getpid()}.tmp")
@@ -1902,6 +1927,35 @@ def _try_carry_forward_rain(
     return carried, fetched_str, round(age_min, 1)
 
 
+def _try_carry_forward_dam(
+    prev_snap: dict | None,
+    now_ict: datetime,
+) -> tuple[dict | None, str | None, float | None]:
+    """Carry forward Bang Lang Dam telemetry (incl. spillway_active) when live fetch fails and fetch age <= 3 hours."""
+    if not prev_snap:
+        return None, None, None
+    prev_dam = prev_snap.get("banglang_dam")
+    if not isinstance(prev_dam, dict) or prev_dam.get("storage_percent") is None:
+        return None, None, None
+
+    sh = (prev_snap.get("source_health") or {}).get("thaiwater_dam") or {}
+    raw_ts = sh.get("fetched_at") or prev_dam.get("dam_fetched_at") or prev_snap.get("generated_at")
+    fetched_dt = _parse_ict_datetime(raw_ts) if raw_ts else None
+    if fetched_dt is None:
+        return None, None, None
+
+    age_min = (now_ict - fetched_dt).total_seconds() / 60.0
+    fetched_str = fetched_dt.isoformat(timespec="seconds")
+    if age_min < -15.0 or age_min > DAM_FALLBACK_MAX_AGE_MINUTES:
+        return None, fetched_str, round(age_min, 1)
+
+    rec = dict(prev_dam)
+    rec["is_cached_fallback"] = True
+    rec["dam_fetched_at"] = fetched_str
+    rec["stale"] = is_dam_stale(rec, now=now_ict)
+    return rec, fetched_str, round(age_min, 1)
+
+
 def run_pipeline(
     sync_mobile_asset: bool = False,
     now: datetime | None = None,
@@ -1955,33 +2009,71 @@ def run_pipeline(
                     "tier": "A",
                     "error": str(e),
                     "carry_forward": True,
+                    "degraded_exceeded_cap": False,
                     "amphoes_covered": len(carried_rain),
                     "fetched_at": rain_fetched_at,
                     "cache_age_minutes": rain_age_min,
                 }
             else:
-                source_health["thaiwater_rain_24h"] = {"status": "degraded", "tier": "A", "error": str(e)}
+                source_health["thaiwater_rain_24h"] = {
+                    "status": "degraded",
+                    "tier": "A",
+                    "error": str(e),
+                    "carry_forward": False,
+                    "degraded_exceeded_cap": True,
+                }
 
-        # 3. Secondary (High): ThaiWater Analyst Dam (Bang Lang Dam)
+        # 3. Secondary (High): ThaiWater Analyst Dam (Bang Lang Dam) + <=3h carry-forward fallback
         banglang_dam: dict | None = None
         try:
             t2 = time.monotonic()
             banglang_dam = fetch_banglang_dam()
             dam_stale = is_dam_stale(banglang_dam, now=now_ict)
             banglang_dam["stale"] = dam_stale
+            banglang_dam["dam_fetched_at"] = now_ict.isoformat(timespec="seconds")
             source_health["thaiwater_dam"] = {
                 "status": "degraded" if dam_stale else "ok",
                 "tier": "A",
                 "stale": dam_stale,
                 "storage_percent": banglang_dam.get("storage_percent"),
                 "spillway_active": banglang_dam.get("spillway_active"),
+                "fetched_at": now_ict.isoformat(timespec="seconds"),
                 "latency_ms": round((time.monotonic() - t2) * 1000),
             }
             if dam_stale:
                 degraded.append("thaiwater_dam")
         except Exception as e:
             degraded.append("thaiwater_dam")
-            source_health["thaiwater_dam"] = {"status": "degraded", "tier": "A", "error": str(e)}
+            carried_dam, dam_fetched_at, dam_age_min = _try_carry_forward_dam(
+                prev_snap, now_ict
+            )
+            if carried_dam is not None:
+                banglang_dam = carried_dam
+                source_health["thaiwater_dam"] = {
+                    "status": "degraded",
+                    "tier": "A",
+                    "error": str(e),
+                    "carry_forward": True,
+                    "degraded_exceeded_cap": False,
+                    "stale": carried_dam.get("stale"),
+                    "storage_percent": carried_dam.get("storage_percent"),
+                    "spillway_active": carried_dam.get("spillway_active"),
+                    "fetched_at": dam_fetched_at,
+                    "cache_age_minutes": dam_age_min,
+                }
+            else:
+                health_entry: dict[str, Any] = {
+                    "status": "degraded",
+                    "tier": "A",
+                    "error": str(e),
+                    "carry_forward": False,
+                    "degraded_exceeded_cap": True,
+                }
+                if dam_fetched_at is not None:
+                    health_entry["fetched_at"] = dam_fetched_at
+                if dam_age_min is not None:
+                    health_entry["cache_age_minutes"] = dam_age_min
+                source_health["thaiwater_dam"] = health_entry
 
         # 4. Secondary: Open-Meteo Weather Forecast (8 amphoes) + 30m reuse cache + <=6h carry-forward fallback
         weather_by_amphoe: dict[str, dict] = {}
@@ -2162,6 +2254,18 @@ def run_pipeline(
             f"degraded={len(degraded)} hash={digest[:12]}"
         )
         print(ok_summary)
+        tier_a_sec_exceeded = [
+            src
+            for src in ("thaiwater_rain_24h", "thaiwater_dam")
+            if (source_health.get(src) or {}).get("degraded_exceeded_cap")
+        ]
+        if tier_a_sec_exceeded:
+            degraded_msg = (
+                f"TIER_A_SECONDARY_DEGRADED_EXCEEDED_CAP: sources={','.join(tier_a_sec_exceeded)} "
+                f"stations={len(stations)} max_level={max_lv} hash={digest[:12]}"
+            )
+            print(degraded_msg, file=sys.stderr)
+            _send_ops_degraded_alert(summary=degraded_msg)
         if not skip_ok_heartbeat:
             _send_ops_signal(ok=True, summary=ok_summary)
         return 0, payload

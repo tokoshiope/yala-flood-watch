@@ -4,7 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -331,3 +331,159 @@ def test_high5_level4_electrical_guidance_includes_pea_dry_safety_condition():
     assert "ก่อนน้ำเข้าถึงตัวบ้าน" in action
     assert "ห้ามสัมผัสอุปกรณ์ไฟฟ้าขณะเปียก" in action
     assert "1129" in action
+
+
+def test_high5_web_guide_html_matches_pea_dry_safety_and_1129():
+    guide_path = Path(__file__).resolve().parents[2] / "web" / "guide.html"
+    html = guide_path.read_text(encoding="utf-8")
+    assert "ตัดกระแสไฟฟ้าชั้นล่างหากน้ำเข้า" not in html
+    assert "ก่อนน้ำท่วมถึงปลั๊กไฟ" not in html
+    assert html.count("เฉพาะเมื่อมือและพื้นยังแห้ง") >= 2
+    assert html.count("ห้ามสัมผัสอุปกรณ์ไฟฟ้าหรือคัตเอาต์ขณะเปียกหรือยืนในน้ำ") >= 2
+    assert "หากน้ำท่วมถึงแล้วห้ามเข้าใกล้และโทรแจ้ง กฟภ. 1129" in html
+    assert "กฟภ. สายด่วน 1129" in html
+
+
+# ── Gate 2 (DEC-031): Bang Lang Dam carry-forward <= 3h & Degraded Ops Alert ─
+
+def _mock_valid_water_row(now_ict: datetime) -> list[dict]:
+    ts_str = (now_ict - timedelta(minutes=10)).strftime("%Y-%m-%d %H:%M:%S")
+    return [
+        {
+            "id": 999,
+            "waterlevel_datetime": ts_str,
+            "waterlevel_msl": "11.50",
+            "waterlevel_msl_previous": "11.50",
+            "situation_level": 2,
+            "station": {
+                "tele_station_oldcode": "PAT002",
+                "tele_station_name": {"th": "เมืองยะลา"},
+                "tele_station_lat": 6.54,
+                "tele_station_long": 101.28,
+                "left_bank": 13.85,
+                "right_bank": 13.85,
+                "ground_level": 10.0,
+                "is_key_station": True,
+            },
+            "geocode": {"amphoe_name": {"th": "เมืองยะลา"}, "tumbon_name": {"th": "สะเตง"}},
+            "agency": {"agency_shortname": {"th": "สสน."}},
+        }
+    ]
+
+
+def _make_prev_dam_snapshot(fetched_at: datetime, *, spillway_active: bool = True) -> dict:
+    fetched_iso = fetched_at.isoformat(timespec="seconds")
+    return {
+        "schema_version": P.SCHEMA_VERSION,
+        "formula_version": P.FORMULA_VERSION,
+        "generated_at": fetched_iso,
+        "banglang_dam": {
+            "name_th": "เขื่อนบางลาง",
+            "storage_percent": 92.5,
+            "storage_mcm": 1345.0,
+            "inflow_daily": 95.0,
+            "release_daily": 22.0,
+            "spilled_mcm": 4.5 if spillway_active else 0.0,
+            "spillway_active": spillway_active,
+            "hourly_datetime": fetched_at.strftime("%Y-%m-%d %H:%M:%S"),
+            "dam_fetched_at": fetched_iso,
+            "stale": False,
+        },
+        "source_health": {
+            "thaiwater_dam": {
+                "status": "ok",
+                "tier": "A",
+                "fetched_at": fetched_iso,
+                "spillway_active": spillway_active,
+            },
+        },
+        "amphoes": [],
+    }
+
+
+def test_gate2_dam_carry_forward_under_3h_preserves_spillway_and_suppresses_ops_alert(
+    tmp_path: Path, monkeypatch
+):
+    now_ict = datetime(2026, 12, 8, 14, 0, tzinfo=P.ICT)
+    prev_fetched = now_ict - timedelta(hours=2)  # 120 min <= 180 min cap
+    prev_path = tmp_path / "prev_dam_2h.json"
+    prev_path.write_text(
+        json.dumps(_make_prev_dam_snapshot(prev_fetched, spillway_active=True), ensure_ascii=False),
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(P, "OUT_DIR", tmp_path)
+    monkeypatch.setattr(P, "fetch_raw", lambda: _mock_valid_water_row(now_ict))
+    monkeypatch.setattr(P, "fetch_rain_raw", lambda: [])
+    monkeypatch.setattr(P, "fetch_banglang_dam", lambda: (_ for _ in ()).throw(RuntimeError("dam 503")))
+    monkeypatch.setattr(P, "fetch_open_meteo_weather", lambda reg, now=None: {})
+    monkeypatch.setattr(P, "fetch_glofas_flood", lambda: [])
+    monkeypatch.setattr(P, "fetch_station_history_7d", lambda stations, now, days=7: {})
+
+    degraded_alerts: list[str] = []
+    monkeypatch.setattr(
+        P, "_send_ops_degraded_alert", lambda *, summary, alert_webhook_url=None: degraded_alerts.append(summary) or True
+    )
+
+    rc, snap = P.run_pipeline(now=now_ict, skip_ok_heartbeat=True, prev_snapshot=prev_path)
+    assert rc == 0 and snap is not None
+    assert "thaiwater_dam" in snap["degraded_sources"]
+    dam = snap["banglang_dam"]
+    assert dam is not None
+    assert dam["spillway_active"] is True
+    assert dam["storage_percent"] == 92.5
+    assert dam["is_cached_fallback"] is True
+    assert dam["dam_fetched_at"] == prev_fetched.isoformat(timespec="seconds")
+
+    sh = snap["source_health"]["thaiwater_dam"]
+    assert sh["status"] == "degraded"
+    assert sh["carry_forward"] is True
+    assert sh["degraded_exceeded_cap"] is False
+    assert sh["cache_age_minutes"] == 120.0
+    assert sh["spillway_active"] is True
+    assert degraded_alerts == []
+
+
+def test_gate2_dam_carry_forward_over_3h_clears_dam_and_fires_degraded_ops_alert(
+    tmp_path: Path, monkeypatch
+):
+    now_ict = datetime(2026, 12, 8, 16, 0, tzinfo=P.ICT)
+    prev_fetched = now_ict - timedelta(hours=3, minutes=15)  # 195 min > 180 min cap
+    prev_path = tmp_path / "prev_dam_old.json"
+    prev_path.write_text(
+        json.dumps(_make_prev_dam_snapshot(prev_fetched, spillway_active=True), ensure_ascii=False),
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(P, "OUT_DIR", tmp_path)
+    monkeypatch.setattr(P, "fetch_raw", lambda: _mock_valid_water_row(now_ict))
+    monkeypatch.setattr(P, "fetch_rain_raw", lambda: [])
+    monkeypatch.setattr(P, "fetch_banglang_dam", lambda: (_ for _ in ()).throw(RuntimeError("dam 503")))
+    monkeypatch.setattr(P, "fetch_open_meteo_weather", lambda reg, now=None: {})
+    monkeypatch.setattr(P, "fetch_glofas_flood", lambda: [])
+    monkeypatch.setattr(P, "fetch_station_history_7d", lambda stations, now, days=7: {})
+    monkeypatch.setenv("OPS_ALERT_WEBHOOK_URL", "https://ops.example.com/webhook")
+
+    posted: list[dict] = []
+
+    def fake_post(url, json=None, headers=None, timeout=None):
+        posted.append({"url": url, "json": json})
+        return MagicMock()
+
+    with patch.object(P.requests, "post", side_effect=fake_post):
+        rc, snap = P.run_pipeline(now=now_ict, skip_ok_heartbeat=True, prev_snapshot=prev_path)
+
+    assert rc == 0 and snap is not None
+    assert "thaiwater_dam" in snap["degraded_sources"]
+    assert snap["banglang_dam"] is None
+
+    sh = snap["source_health"]["thaiwater_dam"]
+    assert sh["status"] == "degraded"
+    assert sh["carry_forward"] is False
+    assert sh["degraded_exceeded_cap"] is True
+    assert sh["cache_age_minutes"] == 195.0
+
+    assert len(posted) == 1
+    assert posted[0]["url"] == "https://ops.example.com/webhook"
+    assert "thaiwater_dam" in posted[0]["json"]["text"]
+    assert "[DEGRADED]" in posted[0]["json"]["text"]

@@ -594,6 +594,7 @@ void main() {
       expect(AlertSettings.fromJson(large.toJson()).largeTextMode, isTrue);
 
       final validSnap = <String, dynamic>{
+        'schema_version': 2,
         'province': {'code': '95', 'name': 'ยะลา'},
         'amphoes': List.generate(8, (i) => {'amphoe': AppConfig.riskAmphoeTh[i]}),
         'content_hash': 'abc123',

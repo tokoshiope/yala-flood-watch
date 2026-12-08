@@ -316,6 +316,53 @@ void main() {
       );
       expect(await rollbackService.fetchRemoteSnapshot(), isNull);
     });
+
+    test('Gate 2 (DEC-031): rejects missing/wrong-type schema_version and empty CDN snapshot_sha256', () async {
+      final validSnap = _buildValidSnapshot(
+        generatedAt: '2026-12-08T14:00:00+07:00',
+        contentHash: 'hash_strict_v2',
+      );
+      expect(SnapshotService.isValidYalaSnapshot(validSnap), isTrue);
+
+      // Missing schema_version must be rejected
+      final missingSchema = Map<String, dynamic>.from(validSnap)..remove('schema_version');
+      expect(SnapshotService.isValidYalaSnapshot(missingSchema), isFalse);
+
+      // Wrong-type schema_version (string "2") must be rejected
+      final stringSchema = Map<String, dynamic>.from(validSnap)..['schema_version'] = '2';
+      expect(SnapshotService.isValidYalaSnapshot(stringSchema), isFalse);
+
+      // CDN v2 manifest with empty snapshot_sha256 must be rejected fail-closed
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      final snapBytes = utf8.encode(jsonEncode(validSnap));
+      var snapshotFetches = 0;
+      final emptyShaClient = MockClient((req) async {
+        if (req.url.path.endsWith('/manifest.json')) {
+          return http.Response.bytes(
+            utf8.encode(
+              jsonEncode({
+                'schema_version': 2,
+                'content_hash': 'hash_strict_v2',
+                'snapshot_sha256': '',
+                'snapshot_path': 'history/snapshot-20261208-140000-abcdef12.json',
+              }),
+            ),
+            200,
+          );
+        }
+        snapshotFetches++;
+        return http.Response.bytes(snapBytes, 200);
+      });
+      final service = SnapshotService(
+        client: emptyShaClient,
+        preferences: prefs,
+        cdnBaseUrlOverride: 'https://cdn.example.com/snapshots',
+        useDiskCache: false,
+      );
+      expect(await service.fetchRemoteSnapshot(), isNull);
+      expect(snapshotFetches, 0);
+    });
   });
 
   group('HIGH-3: Time-to-bank deltaHours cadence parity', () {

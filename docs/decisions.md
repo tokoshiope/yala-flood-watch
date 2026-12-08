@@ -1,4 +1,4 @@
-# Decisions Log (Living File · `DEC-001`–`DEC-030`)
+# Decisions Log (Living File · `DEC-001`–`DEC-031`)
 
 > บันทึกการตัดสินใจทุกข้อตามลำดับ (`AGENTS.md §1`) · สำหรับรายละเอียดเต็มของสูตร/สถาปัตยกรรมดู `docs/01`–`04` และ `docs/specs/`
 
@@ -93,3 +93,6 @@
 
 ## `DEC-030` — Cross-App Tooling & CI Alignment (2026-12-08 · Approved by Founder · Makubex Standards v3.2)
 - **ตัดสินใจ:** ยกระดับ `ci.yml` เพิ่ม `python3 -m compileall -q` ก่อน `pytest` ให้สอดคล้องกับ 4-Gate CI Matrix กลาง (`playbooks/engineering-standards.md §11`), ล้างแคช `.DS_Store`/`.pytest_cache`, และยืนยันคง Flutter + `pytest` เป็น Intentional Divergence ตามโดเมน Life-Safety · **กระทบ:** `.github/workflows/ci.yml`, `../../playbooks/engineering-standards.md`
+
+## `DEC-031` — Tier A-Primary vs Tier A-Secondary Fail-Closed Policy, Dam Carry-Forward (`<=3h`) & Strict CDN v2 Integrity Contract (2026-12-08 · Gate 2 Approved by Founder + `makubex-critic`)
+- **ตัดสินใจ:** (1) แยกนโยบาย Fail-Closed เป็น 2 ชั้นชัดเจน: **Tier A-Primary** (`thaiwater_waterlevel` 14 สถานี) = **Hard Fail-Closed** (`exit 1` ห้ามทับ snapshot) และ **Tier A-Secondary** (`thaiwater_rain_24h` + `thaiwater_dam` เขื่อนบางลาง) = **Degraded + Carry-Forward Cap ≤ 3 ชม.** (คงค่าเขื่อนรวม `spillway_active` พร้อม `degraded_sources` และ `cache_age_minutes`); หากเกิน cap (`> 3 ชม.`) เคลียร์ค่า ติด `degraded_exceeded_cap: true` และยิง warning ไปยัง `OPS_ALERT_WEBHOOK_URL` แทนการเงียบเมื่อ heartbeat ยังเขียว; (2) แยกสัญญา **CDN v2 vs Bundled/Cached** ใน `SnapshotService`: บังคับ `schema_version is num && == 2` แบบ strict (ปฏิเสธเมื่อหายหรือผิดชนิด) และบังคับ `snapshot_sha256.isNotEmpty` สำหรับ CDN v2 (`fetchRemoteSnapshot`) โดยไม่กระทบ bundled/cached offline fallback · **กระทบ:** `backend/pipeline.py`, `backend/tests/test_life_safety_high5.py`, `mobile/app/lib/services/snapshot_service.dart`, `mobile/app/test/{life_safety_high5_test,alert_engine_test}.dart`, `docs/03-system-architecture.md`

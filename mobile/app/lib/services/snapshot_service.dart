@@ -25,19 +25,25 @@ class _DecodedSnapshotResult {
   final bool rawSha256Matched;
 }
 
-/// Top-level isolate worker: verifies raw-byte SHA-256 (when expected) and decodes UTF-8 JSON.
+/// Top-level isolate worker (CDN v2): requires non-empty raw-byte SHA-256,
+/// verifies it against `bytes`, and decodes UTF-8 JSON.
 _DecodedSnapshotResult _verifyAndDecodeSnapshotBytes(
   ({Uint8List bytes, String expectedRawSha256}) args,
 ) {
-  if (args.expectedRawSha256.isNotEmpty) {
-    final actual = sha256Hex(args.bytes);
-    if (actual != args.expectedRawSha256.toLowerCase()) {
-      return const _DecodedSnapshotResult(
-        rawText: '',
-        decoded: null,
-        rawSha256Matched: false,
-      );
-    }
+  if (args.expectedRawSha256.isEmpty) {
+    return const _DecodedSnapshotResult(
+      rawText: '',
+      decoded: null,
+      rawSha256Matched: false,
+    );
+  }
+  final actual = sha256Hex(args.bytes);
+  if (actual != args.expectedRawSha256.toLowerCase()) {
+    return const _DecodedSnapshotResult(
+      rawText: '',
+      decoded: null,
+      rawSha256Matched: false,
+    );
   }
   final text = utf8.decode(args.bytes);
   final decoded = jsonDecode(text);
@@ -169,7 +175,7 @@ class SnapshotService {
   );
 
   /// ตรวจความสมบูรณ์ของ Snapshot แบบ Fail-Closed:
-  /// - schema_version ต้องตรงรุ่นที่รองรับ (2) หากมีระบุไว้
+  /// - schema_version ต้องเป็นตัวเลขรุ่นที่รองรับ (2) เสมอ (ปฏิเสธเมื่อหายหรือผิดชนิด)
   /// - ต้องเป็น จ.ยะลา (province_code = 95) ครบทั้ง 8 อำเภอ
   /// - หากมีรายการสถานี พิกัดต้องเป็นตัวเลขและอยู่ในขอบเขต จ.ยะลา (lat 5.5–7.2, lon 100.5–101.9)
   /// - content_hash ต้องตรงกับ manifest.json
@@ -178,7 +184,7 @@ class SnapshotService {
     String? expectedManifestHash,
   }) {
     final schemaVersion = latest['schema_version'];
-    if (schemaVersion != null && schemaVersion is num && schemaVersion.toInt() != 2) {
+    if (schemaVersion is! num || schemaVersion.toInt() != 2) {
       return false;
     }
     final prov = latest['province'];
@@ -276,11 +282,15 @@ class SnapshotService {
       if (manDecoded is! Map<String, dynamic>) return null;
 
       final manSchema = manDecoded['schema_version'];
-      if (manSchema != null && manSchema is num && manSchema.toInt() != 2) {
+      if (manSchema is! num || manSchema.toInt() != 2) {
         return null;
       }
       final expectedHash = manDecoded['content_hash']?.toString() ?? '';
       final expectedRawSha256 = manDecoded['snapshot_sha256']?.toString().trim() ?? '';
+      // CDN v2 contract: raw-byte SHA-256 is mandatory (separate from offline bundled/cached fallback)
+      if (expectedRawSha256.isEmpty) {
+        return null;
+      }
 
       // Short-circuit: if local valid cached snapshot already matches manifest hash
       // (and raw SHA-256 when provided), skip downloading ~329 KB snapshot JSON.
