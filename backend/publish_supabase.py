@@ -310,10 +310,11 @@ def publish(
                 f" retained_history={len(prune_report['retained'])}"
             )
         except Exception as prune_exc:
-            print(
-                f"PRUNE_WARNING bucket={bucket} keep_history={keep_history} error={prune_exc}",
-                file=sys.stderr,
+            prune_err_msg = (
+                f"PRUNE_WARNING bucket={bucket} keep_history={keep_history} error={prune_exc}"
             )
+            print(prune_err_msg, file=sys.stderr)
+            P._send_ops_degraded_alert(summary=prune_err_msg)
             prune_note = " prune_warning=1"
 
         purged = _purge_expired_reports(supabase_url, service_key)

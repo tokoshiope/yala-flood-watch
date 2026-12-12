@@ -80,6 +80,8 @@ class AmphoeForecastSummary {
     this.floodMechanism = 'monitoring',
     this.alertBasis = 'monitoring',
     this.confidence = 'high',
+    this.shouldPush = false,
+    this.waterStationCount = 0,
     this.leadTimeHours,
     this.watchAreas = const <WatchAreaInfo>[],
     this.weatherIsCachedFallback = false,
@@ -104,6 +106,8 @@ class AmphoeForecastSummary {
   final String floodMechanism;
   final String alertBasis;
   final String confidence;
+  final bool shouldPush;
+  final int waterStationCount;
   final List<HourlyRainPoint> hourlyNext24h;
   final String? leadTimeHours;
   final List<WatchAreaInfo> watchAreas;
@@ -135,6 +139,8 @@ class AmphoeForecastSummary {
       floodMechanism: ass['flood_mechanism']?.toString() ?? 'monitoring',
       alertBasis: ass['alert_basis']?.toString() ?? 'monitoring',
       confidence: ass['confidence']?.toString() ?? 'high',
+      shouldPush: ass['should_push'] == true,
+      waterStationCount: (json['water_station_count'] as num?)?.toInt() ?? 0,
       hourlyNext24h: rawHourly
           .whereType<Map<dynamic, dynamic>>()
           .map((e) => HourlyRainPoint.fromJson(e.cast<String, dynamic>()))
@@ -160,6 +166,9 @@ class BangLangDamStatus {
     required this.releasedDailyMcm,
     required this.spillwayActive,
     required this.observedAt,
+    this.inflowDailyMcm,
+    this.spilledMcm,
+    this.stale = false,
   });
 
   final double? storagePercent;
@@ -167,6 +176,9 @@ class BangLangDamStatus {
   final double? releasedDailyMcm;
   final bool spillwayActive;
   final String observedAt;
+  final double? inflowDailyMcm;
+  final double? spilledMcm;
+  final bool stale;
 
   factory BangLangDamStatus.fromJson(Map<String, dynamic> json) => BangLangDamStatus(
         storagePercent: (json['storage_percent'] as num?)?.toDouble(),
@@ -174,6 +186,9 @@ class BangLangDamStatus {
         releasedDailyMcm: (json['released_daily_mcm'] as num?)?.toDouble(),
         spillwayActive: json['spillway_active'] == true,
         observedAt: (json['hourly_observed_at'] ?? json['daily_observed_at'] ?? '').toString(),
+        inflowDailyMcm: (json['inflow_daily_mcm'] as num?)?.toDouble(),
+        spilledMcm: (json['spilled_mcm'] as num?)?.toDouble(),
+        stale: json['stale'] == true,
       );
 }
 

@@ -72,6 +72,8 @@ class AlertProvider extends ChangeNotifier {
   List<ElevationBandZone> _elevationZones = const <ElevationBandZone>[];
   DemElevationGrid? _demGrid;
   ({double lat, double lng, bool isGps})? _pinnedCoords;
+  String? _cachedPinAssessmentKey;
+  UserPinAssessment? _cachedPinAssessment;
   List<SavedPlace> _savedPlaces = const <SavedPlace>[];
   Set<String> _pinnedAmphoes = <String>{};
   Set<String> _pinnedStationCodes = <String>{};
@@ -85,6 +87,7 @@ class AlertProvider extends ChangeNotifier {
   bool _loading = false;
   bool _initialized = false;
   bool _disposed = false;
+  bool _directFallbackActive = false;
   String? _errorTh;
   String? _noticeTh;
   DateTime? _lastUpdated;
@@ -201,6 +204,7 @@ class AlertProvider extends ChangeNotifier {
   DateTime? get lastUpdated => _lastUpdated;
   WaterSource get source => _source;
   String? get selectedStationCode => _selectedStationCode;
+  bool get isDirectFallbackActive => _directFallbackActive;
 
   bool get isOffline => _source == WaterSource.cache;
   int get unreadCount => _alerts.where((a) => !a.read).length;
@@ -358,13 +362,17 @@ class AlertProvider extends ChangeNotifier {
       _stations.where((s) => s.riskLevel.isHighOrDanger).length;
 
   /// ระดับแจ้งเตือน 1–5 ของแต่ละอำเภอ (Layer 1 Basin Hazard)
+  /// เมื่ออยู่ในโหมด Direct ThaiWater Fallback จะคำนวณจากสถานีสดแทน `_snapshot` เก่า (Life-Safety)
   AlertLevel amphoeAlertLevel(String amphoeTh) {
-    final fromSnap = _snapshot?.byAmphoe(amphoeTh);
-    if (fromSnap != null) return AlertLevel.fromValue(fromSnap.level);
+    if (!_directFallbackActive) {
+      final fromSnap = _snapshot?.byAmphoe(amphoeTh);
+      if (fromSnap != null) return AlertLevel.fromValue(fromSnap.level);
+    }
+    final now = _clock();
     var maxLv = 1;
     for (final s in _stations) {
       if (s.amphoeTh == amphoeTh) {
-        final sev = s.riskLevel.severity;
+        final sev = s.riskLevelAt(now: now).severity;
         if (sev > maxLv) maxLv = sev;
       }
     }
@@ -627,10 +635,26 @@ class AlertProvider extends ChangeNotifier {
   }
 
   /// ประเมินพิกัด GPS หรือหมุดที่ผู้ใช้ปักไว้บนแผนที่แบบ Hyper-Local (Zone A/B/C × Basin Hazard)
+  /// Memoized เพื่อลดการรัน Ray Casting ซ้ำในทุก UI rebuild
   UserPinAssessment? get userPinAssessment {
     final pin = _pinnedCoords;
-    if (pin == null) return null;
-    return evaluateCoordinates(pin.lat, pin.lng, isGps: pin.isGps);
+    if (pin == null) {
+      _cachedPinAssessmentKey = null;
+      _cachedPinAssessment = null;
+      return null;
+    }
+    final key = '${pin.lat.toStringAsFixed(6)},${pin.lng.toStringAsFixed(6)},${pin.isGps}|'
+        '${_snapshot?.contentHash ?? ''}|${_lastUpdated?.millisecondsSinceEpoch ?? 0}|'
+        '${_directFallbackActive ? 1 : 0}|'
+        '${_boundaries.length}|${_subdistricts.length}|${_villages.length}|'
+        '${_demGrid != null ? 1 : 0}|${_stations.length}|${_settings.languageCode}';
+    if (_cachedPinAssessmentKey == key && _cachedPinAssessment != null) {
+      return _cachedPinAssessment;
+    }
+    final computed = evaluateCoordinates(pin.lat, pin.lng, isGps: pin.isGps);
+    _cachedPinAssessmentKey = key;
+    _cachedPinAssessment = computed;
+    return computed;
   }
 
   /// ประเมินพิกัดใด ๆ ในจังหวัดยะลาแบบออฟไลน์ (Layer 2 Unified Matrix + Zone C Advisory)
@@ -1042,11 +1066,15 @@ class AlertProvider extends ChangeNotifier {
 
   /// แจ้งเตือนที่กำลังมีผลอยู่ ณ ขณะนี้ (ไม่ใช้ Cooldown มาซ่อนสถานะเตือนภัยที่ยังไม่คลี่คลาย)
   List<AlertItem> get activeAlerts {
-    if (_stations.isEmpty) return const <AlertItem>[];
+    if (_stations.isEmpty && (_directFallbackActive || _snapshot == null)) {
+      return const <AlertItem>[];
+    }
     return _engine.evaluate(
       stations: _stations,
       settings: _settings,
       previous: const <AlertItem>[],
+      snapshot: _directFallbackActive ? null : _snapshot,
+      now: _clock(),
     );
   }
 
@@ -1156,6 +1184,7 @@ class AlertProvider extends ChangeNotifier {
         _stations = remoteSnap.stations;
         _lastUpdated = remoteSnap.generatedAt ?? _clock();
         _source = WaterSource.network;
+        _directFallbackActive = false;
         _noticeTh = null;
         _directFallbackFailCount = 0;
         _directFallbackBackoffUntil = null;
@@ -1174,6 +1203,7 @@ class AlertProvider extends ChangeNotifier {
           if (_stations.isEmpty) _stations = fallbackStations;
           _lastUpdated ??= _snapshot?.generatedAt;
           _source = WaterSource.cache;
+          _directFallbackActive = false;
           _noticeTh = 'ไม่มีสัญญาณเน็ต กำลังแสดงข้อมูลล่าสุดที่บันทึกไว้';
         } else {
           try {
@@ -1181,7 +1211,14 @@ class AlertProvider extends ChangeNotifier {
             _stations = result.stations;
             _lastUpdated = result.updatedAt;
             _source = result.source;
-            _noticeTh = result.messageTh;
+            if (result.source == WaterSource.network) {
+              _directFallbackActive = true;
+              _noticeTh = result.messageTh ??
+                  'กำลังใช้ข้อมูลระดับน้ำสดจาก ThaiWater โดยตรง (ข้อมูลฝนและเขื่อนบางลางอาจไม่อัปเดต)';
+            } else {
+              _directFallbackActive = false;
+              _noticeTh = result.messageTh;
+            }
             _directFallbackFailCount = 0;
             _directFallbackBackoffUntil = null;
           } on ThaiWaterException catch (error) {
@@ -1200,6 +1237,7 @@ class AlertProvider extends ChangeNotifier {
               if (_stations.isEmpty) _stations = fallbackStations;
               _lastUpdated ??= _snapshot?.generatedAt;
               _source = WaterSource.cache;
+              _directFallbackActive = false;
               _noticeTh = 'ไม่มีสัญญาณเน็ต กำลังแสดงข้อมูลล่าสุดที่บันทึกไว้';
             } else {
               rethrow;
@@ -1215,6 +1253,8 @@ class AlertProvider extends ChangeNotifier {
           stations: _stations,
           settings: _settings,
           previous: _alerts,
+          snapshot: _directFallbackActive ? null : _snapshot,
+          now: _clock(),
         );
         if (newAlerts.isNotEmpty) {
           _alerts = _mergeAlerts(_alerts, newAlerts);
@@ -1269,6 +1309,8 @@ class AlertProvider extends ChangeNotifier {
         stations: _stations,
         settings: _settings,
         previous: _alerts,
+        snapshot: _directFallbackActive ? null : _snapshot,
+        now: _clock(),
       );
       if (newAlerts.isNotEmpty) {
         _alerts = _mergeAlerts(_alerts, newAlerts);

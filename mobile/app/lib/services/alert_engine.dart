@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:yala_flood_app/config/app_config.dart';
 import 'package:yala_flood_app/models/alert.dart';
 import 'package:yala_flood_app/models/alert_settings.dart';
+import 'package:yala_flood_app/models/flood_snapshot.dart';
 import 'package:yala_flood_app/models/risk_level.dart';
 import 'package:yala_flood_app/models/station.dart';
 
@@ -538,12 +539,76 @@ class AlertEngine {
   RiskLevel effectiveRisk(Station station, AlertSettings settings) =>
       station.riskLevel;
 
-  /// ประเมินทุกสถานีและสร้างรายการแจ้งเตือนที่ผ่านเกณฑ์ + ไม่ซ้ำใน cooldown
+  /// คำนวณสัญญาณเขื่อนบางลางสำหรับอำเภอท้ายน้ำ (Parity กับ `backend/pipeline.py compute_dam_signal`)
+  /// Fail-closed: หากข้อมูลเขื่อน stale หรือไม่มีเวลาสังเกตการณ์ จะคืนสัญญาณ 0
+  static ({
+    double signal,
+    bool spillwayActive,
+    String? leadTime,
+    double inflowDailyMcm,
+  }) _computeDamSignalForAmphoe(BangLangDamStatus? dam, String amphoeTh) {
+    final lead = AppConfig.bangLangDownstreamLeadTime[amphoeTh];
+    if (lead == null || dam == null || dam.stale || dam.observedAt.trim().isEmpty) {
+      return (
+        signal: 0.0,
+        spillwayActive: false,
+        leadTime: null,
+        inflowDailyMcm: 0.0,
+      );
+    }
+    final spilled = dam.spilledMcm ?? (dam.spillwayActive ? 1.0 : 0.0);
+    final storagePct = dam.storagePercent ?? 0.0;
+    final releasedDaily = dam.releasedDailyMcm ?? 0.0;
+    final inflowDaily = dam.inflowDailyMcm ?? 0.0;
+
+    if (dam.spillwayActive || spilled > 0) {
+      return (
+        signal: 1.0,
+        spillwayActive: true,
+        leadTime: lead,
+        inflowDailyMcm: inflowDaily,
+      );
+    }
+    if (storagePct >= 85.0 || releasedDaily >= 20.0 || inflowDaily >= 90.0) {
+      return (
+        signal: 0.75,
+        spillwayActive: false,
+        leadTime: lead,
+        inflowDailyMcm: inflowDaily,
+      );
+    }
+    if (storagePct >= 75.0 || releasedDaily >= 12.0 || inflowDaily >= 50.0) {
+      return (
+        signal: 0.45,
+        spillwayActive: false,
+        leadTime: lead,
+        inflowDailyMcm: inflowDaily,
+      );
+    }
+    if (storagePct >= 60.0) {
+      final sig = (((storagePct - 60.0) / 50.0).clamp(0.0, 0.35) * 10000).round() / 10000.0;
+      return (
+        signal: sig,
+        spillwayActive: false,
+        leadTime: lead,
+        inflowDailyMcm: inflowDaily,
+      );
+    }
+    return (
+      signal: 0.0,
+      spillwayActive: false,
+      leadTime: lead,
+      inflowDailyMcm: inflowDaily,
+    );
+  }
+
+  /// ประเมินทุกสถานี (และอำเภอจาก Multi-Source Snapshot เมื่อมี) เพื่อสร้างรายการแจ้งเตือนที่ผ่านเกณฑ์ + ไม่ซ้ำใน cooldown
   List<AlertItem> evaluate({
     required List<Station> stations,
     AlertSettings settings = const AlertSettings(),
     List<AlertItem> previous = const <AlertItem>[],
     Map<String, StationAlertMemory>? memoryByStation,
+    FloodSnapshot? snapshot,
     DateTime? now,
   }) {
     final timestamp = now ?? DateTime.now();
@@ -558,9 +623,14 @@ class AlertEngine {
     }
 
     final result = <AlertItem>[];
+    final maxSeverityByAmphoe = <String, int>{};
     for (final station in stations) {
       if (!_matchesLocationFilter(station, settings)) continue;
       if (station.isStale(now: timestamp)) continue;
+
+      final ampTh = station.amphoeTh ?? '';
+      final ampSnap = snapshot?.byAmphoe(ampTh);
+      final damSig = _computeDamSignalForAmphoe(snapshot?.bangLangDam, ampTh);
 
       final assessment = assessV5(
         levelMsl: station.displayLevel,
@@ -572,9 +642,19 @@ class AlertEngine {
         stale: station.isStale(now: timestamp),
         datumUnverified: station.isDatumUnverified,
         deltaHours: station.effectiveDeltaHours,
-        isFlashFlood: AppConfig.flashFloodAmphoes.contains(station.amphoeTh ?? ''),
-        isUrbanBasin: AppConfig.urbanBasinAmphoes.contains(station.amphoeTh ?? ''),
-        leadTimeHours: AppConfig.bangLangDownstreamLeadTime[station.amphoeTh ?? ''],
+        rain1hMm: ampSnap?.rain1hMaxMm ?? 0.0,
+        rain24hMm: ampSnap?.rain24hMaxMm ?? 0.0,
+        rain72hMm: ampSnap?.rain72hMm ?? 0.0,
+        api7dMm: ampSnap?.api7dMm ?? 0.0,
+        forecast6hMm: ampSnap?.forecast6hMm ?? 0.0,
+        forecast24hMm: ampSnap?.forecast24hMm ?? 0.0,
+        forecast72hMm: ampSnap?.forecast72hMm ?? 0.0,
+        damSignal: damSig.signal,
+        damSpillwayActive: damSig.spillwayActive,
+        damInflowDailyMcm: damSig.inflowDailyMcm,
+        isFlashFlood: AppConfig.flashFloodAmphoes.contains(ampTh),
+        isUrbanBasin: AppConfig.urbanBasinAmphoes.contains(ampTh),
+        leadTimeHours: damSig.leadTime ?? AppConfig.bangLangDownstreamLeadTime[ampTh],
       );
 
       final effectiveAlertLevel = applyHysteresis(
@@ -583,7 +663,7 @@ class AlertEngine {
         now: timestamp,
       );
 
-      final baseRisk = effectiveRisk(station, settings);
+      final baseRisk = station.riskLevelAt(now: timestamp);
       final heldByHysteresis = effectiveAlertLevel.value > assessment.level.value;
       final v5Triggered = (assessment.shouldPush || heldByHysteresis) &&
           effectiveAlertLevel.value >= settings.warningLevel;
@@ -594,6 +674,11 @@ class AlertEngine {
         risk = baseRisk;
       }
       if (risk.severity < settings.warningLevel) continue;
+
+      if (ampTh.isNotEmpty) {
+        final curMax = maxSeverityByAmphoe[ampTh] ?? 0;
+        if (risk.severity > curMax) maxSeverityByAmphoe[ampTh] = risk.severity;
+      }
 
       final prevItem = lastByStation[station.code];
       if (prevItem != null) {
@@ -626,6 +711,102 @@ class AlertEngine {
         ),
       );
       seenIds.add(id);
+    }
+
+    // Multi-Signal Amphoe Early Warnings from fresh Snapshot (covers 0-gauge amphoes like อ.กาบัง
+    // and non-water rain/dam alerts when no station in that amphoe already alerted at >= level)
+    if (snapshot != null && snapshot.isFresh(now: timestamp)) {
+      for (final amp in snapshot.amphoes) {
+        final ampTh = amp.amphoeTh;
+        if (ampTh.isEmpty) continue;
+        if (settings.selectedAmphoeTh != null &&
+            settings.selectedAmphoeTh!.isNotEmpty &&
+            settings.selectedAmphoeTh != ampTh) {
+          continue;
+        }
+
+        final damSig = _computeDamSignalForAmphoe(snapshot.bangLangDam, ampTh);
+        final hasGauge = amp.waterStationCount > 0 ||
+            stations.any((s) => s.amphoeTh == ampTh);
+        final nonWaterAssessment = assessV5(
+          levelMsl: null,
+          previousMsl: null,
+          bankM: null,
+          situationLevel: null,
+          stale: false,
+          rain1hMm: amp.rain1hMaxMm,
+          rain24hMm: amp.rain24hMaxMm,
+          rain72hMm: amp.rain72hMm,
+          api7dMm: amp.api7dMm,
+          forecast6hMm: amp.forecast6hMm,
+          forecast24hMm: amp.forecast24hMm,
+          forecast72hMm: amp.forecast72hMm,
+          damSignal: damSig.signal,
+          damSpillwayActive: damSig.spillwayActive,
+          damInflowDailyMcm: damSig.inflowDailyMcm,
+          isFlashFlood: AppConfig.flashFloodAmphoes.contains(ampTh),
+          isUrbanBasin: AppConfig.urbanBasinAmphoes.contains(ampTh),
+          hasWaterGauge: hasGauge,
+          leadTimeHours: damSig.leadTime ?? amp.leadTimeHours,
+        );
+
+        final snapAlertLv = AlertLevel.fromValue(amp.level);
+        final effLevel = amp.shouldPush && snapAlertLv.value >= nonWaterAssessment.level.value
+            ? snapAlertLv
+            : nonWaterAssessment.level;
+        final shouldPush = (amp.shouldPush && snapAlertLv.value >= settings.warningLevel) ||
+            (nonWaterAssessment.shouldPush && nonWaterAssessment.level.value >= settings.warningLevel);
+        if (!shouldPush || effLevel.value < settings.warningLevel) continue;
+
+        final risk = effLevel.risk;
+        if ((maxSeverityByAmphoe[ampTh] ?? 0) >= risk.severity) continue;
+
+        final syntheticCode = 'AMPHOE_$ampTh';
+        final prevItem = lastByStation[syntheticCode];
+        if (prevItem != null) {
+          final withinCooldown =
+              timestamp.difference(prevItem.createdAt).abs() < AppConfig.alertCooldownWindow;
+          if (withinCooldown && risk.severity <= prevItem.level.severity) {
+            continue;
+          }
+        }
+
+        final id = AlertItem.buildId(syntheticCode, risk, timestamp);
+        if (seenIds.contains(id)) continue;
+
+        final lead = nonWaterAssessment.leadTimeHours ?? amp.leadTimeHours;
+        final prefix = switch (risk) {
+          RiskLevel.danger => 'ประกาศภาวะอันตราย',
+          RiskLevel.high => 'ประกาศเตือนภัยระดับสูง',
+          RiskLevel.warning => 'ประกาศเตือนภัย',
+          RiskLevel.watch => 'ประกาศเฝ้าระวัง',
+          _ => 'รายงานสถานการณ์น้ำ',
+        };
+        final actionMsg = amp.actionTh.isNotEmpty ? amp.actionTh : risk.messageTh;
+        final leadSuffix = (lead != null && lead.isNotEmpty)
+            ? ' · คาดว่ามวลน้ำจะเดินทางถึงภายใน $lead'
+            : '';
+
+        result.add(
+          AlertItem(
+            id: id,
+            stationCode: syntheticCode,
+            stationName: 'อ.$ampTh',
+            level: risk,
+            title: '$prefix: อ.$ampTh',
+            message: '$actionMsg$leadSuffix',
+            createdAt: timestamp,
+            waterLevelMsl: null,
+            amphoeTh: ampTh,
+            score: amp.score > 0 ? amp.score : nonWaterAssessment.score,
+            alertLevel: effLevel,
+            waterSignal: nonWaterAssessment.hasPrimarySignal || amp.shouldPush,
+            pushed: true,
+            leadTimeHours: lead,
+          ),
+        );
+        seenIds.add(id);
+      }
     }
 
     result.sort((a, b) {

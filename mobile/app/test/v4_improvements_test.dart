@@ -193,8 +193,12 @@ void main() {
         waterLevelMslPrev: 39.65,
         leftBank: 40.30,
         amphoeTh: 'ธารโต',
+        datetime: '2026-11-24 11:55',
       );
-      final alerts = engine.evaluate(stations: const [x77]);
+      final alerts = engine.evaluate(
+        stations: const [x77],
+        now: DateTime.parse('2026-11-24T12:00:00+07:00'),
+      );
       expect(alerts, isNotEmpty);
       expect(alerts.first.stationCode, 'X.77');
       expect(alerts.first.level, RiskLevel.danger);

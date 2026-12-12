@@ -149,11 +149,11 @@ class Station {
   }
 
   /// ตรวจว่าข้อมูลสถานีนี้เก่าเกินเกณฑ์หรือไม่ (60 นาที ตาม backend/pipeline.py MAX_STALE_MINUTES)
-  /// หาก snapshot ระบุ stale=true จะคืน true ทันที; หาก stale=false หรือ null ยังต้องตรวจเวลาสังเกตการณ์เทียบ now เสมอ
+  /// Fail-closed: หาก snapshot ระบุ stale=true หรือไม่มีเวลาสังเกตการณ์ (`datetime` ว่าง/null/parse ไม่ได้) จะคืน true ทันที
   bool isStale({DateTime? now, Duration maxAge = const Duration(minutes: 60)}) {
     if (staleFromSnapshot == true) return true;
     final raw = datetime?.trim();
-    if (raw == null || raw.isEmpty) return false;
+    if (raw == null || raw.isEmpty) return true;
     final iso = raw.contains('T') ? raw : raw.replaceFirst(' ', 'T');
     final withTz = RegExp(r'(Z|[+-]\d{2}:?\d{2})$').hasMatch(iso) ? iso : '$iso+07:00';
     final parsed = DateTime.tryParse(withTz);
@@ -300,9 +300,14 @@ class Station {
   /// ระดับความเสี่ยงหลักตามเกณฑ์น้ำ 5 ขั้น (`formula_version = 5`):
   /// 1 ปกติ (< watch) · 2 เฝ้าระวัง (watch..mid) · 3 เตือนภัย (mid..high หรือขึ้นเร็ว/คาดล้น <=24 ชม.)
   /// 4 เตือนภัยสูง (high..bank เกือบถึงตลิ่ง หรือคาดล้น <=6 ชม.) · 5 อันตราย (>= bank / sit==5)
-  RiskLevel get riskLevel {
-    // ข้อมูลสถานีที่ถูกระบุว่าเก่า (stale) จาก Snapshot ห้ามรายงานเป็นอันตรายสด
-    if (staleFromSnapshot == true) {
+  RiskLevel get riskLevel => riskLevelAt();
+
+  /// ประเมินระดับความเสี่ยง ณ เวลา [now] แบบ Fail-Closed (สถานีที่ stale คืน [RiskLevel.unknown] เสมอ — LL-014)
+  RiskLevel riskLevelAt({
+    DateTime? now,
+    Duration maxAge = const Duration(minutes: 60),
+  }) {
+    if (isStale(now: now, maxAge: maxAge)) {
       return RiskLevel.unknown;
     }
 

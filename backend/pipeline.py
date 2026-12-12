@@ -1982,22 +1982,54 @@ def run_pipeline(
             "latency_ms": round((time.monotonic() - t0) * 1000),
         }
 
+        # Pre-check 30m Open-Meteo reuse cache (pure local check) before parallel secondary fetches
+        reused_wx: dict[str, dict] | None = None
+        reused_ts: str | None = None
+        reused_age: float | None = None
+        if not force_weather:
+            reused_wx, reused_ts, reused_age = _try_reuse_previous_weather(
+                prev_snap, amphoes_reg, now_ict
+            )
+
+        # Fetch independent secondary sources concurrently while preserving deterministic post-processing order
+        def _timed_call(fn, *call_args, **call_kwargs) -> tuple[Any, Exception | None, int]:
+            t_start = time.monotonic()
+            try:
+                val = fn(*call_args, **call_kwargs)
+                return val, None, round((time.monotonic() - t_start) * 1000)
+            except Exception as exc:
+                return None, exc, round((time.monotonic() - t_start) * 1000)
+
+        sec_results: dict[str, tuple[Any, Exception | None, int]] = {}
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            futs = {
+                pool.submit(_timed_call, fetch_rain_raw): "rain",
+                pool.submit(_timed_call, fetch_banglang_dam): "dam",
+                pool.submit(_timed_call, fetch_glofas_flood): "glofas",
+            }
+            if reused_wx is None:
+                futs[pool.submit(_timed_call, fetch_open_meteo_weather, amphoes_reg, now=now_ict)] = "weather"
+            for fut in as_completed(futs):
+                sec_results[futs[fut]] = fut.result()
+
         # 2. Secondary (High): ThaiWater Real-Time Rain (87 gauges) + <=3h carry-forward fallback
         rain_gauges: list[dict] = []
         amphoe_rain: dict[str, dict] = {}
-        try:
-            t1 = time.monotonic()
-            rain_rows = fetch_rain_raw()
-            rain_gauges, amphoe_rain = normalize_rain(rain_rows, now_ict)
-            source_health["thaiwater_rain_24h"] = {
-                "status": "ok",
-                "tier": "A",
-                "count": len(rain_gauges),
-                "amphoes_covered": len(amphoe_rain),
-                "fetched_at": now_ict.isoformat(timespec="seconds"),
-                "latency_ms": round((time.monotonic() - t1) * 1000),
-            }
-        except Exception as e:
+        rain_rows_val, rain_err, rain_latency_ms = sec_results["rain"]
+        if rain_err is None:
+            try:
+                rain_gauges, amphoe_rain = normalize_rain(rain_rows_val, now_ict)
+                source_health["thaiwater_rain_24h"] = {
+                    "status": "ok",
+                    "tier": "A",
+                    "count": len(rain_gauges),
+                    "amphoes_covered": len(amphoe_rain),
+                    "fetched_at": now_ict.isoformat(timespec="seconds"),
+                    "latency_ms": rain_latency_ms,
+                }
+            except Exception as e:
+                rain_err = e
+        if rain_err is not None:
             degraded.append("thaiwater_rain_24h")
             carried_rain, rain_fetched_at, rain_age_min = _try_carry_forward_rain(
                 prev_snap, amphoes_reg, now_ict
@@ -2007,7 +2039,7 @@ def run_pipeline(
                 source_health["thaiwater_rain_24h"] = {
                     "status": "degraded",
                     "tier": "A",
-                    "error": str(e),
+                    "error": str(rain_err),
                     "carry_forward": True,
                     "degraded_exceeded_cap": False,
                     "amphoes_covered": len(carried_rain),
@@ -2018,31 +2050,35 @@ def run_pipeline(
                 source_health["thaiwater_rain_24h"] = {
                     "status": "degraded",
                     "tier": "A",
-                    "error": str(e),
+                    "error": str(rain_err),
                     "carry_forward": False,
                     "degraded_exceeded_cap": True,
                 }
 
         # 3. Secondary (High): ThaiWater Analyst Dam (Bang Lang Dam) + <=3h carry-forward fallback
         banglang_dam: dict | None = None
-        try:
-            t2 = time.monotonic()
-            banglang_dam = fetch_banglang_dam()
-            dam_stale = is_dam_stale(banglang_dam, now=now_ict)
-            banglang_dam["stale"] = dam_stale
-            banglang_dam["dam_fetched_at"] = now_ict.isoformat(timespec="seconds")
-            source_health["thaiwater_dam"] = {
-                "status": "degraded" if dam_stale else "ok",
-                "tier": "A",
-                "stale": dam_stale,
-                "storage_percent": banglang_dam.get("storage_percent"),
-                "spillway_active": banglang_dam.get("spillway_active"),
-                "fetched_at": now_ict.isoformat(timespec="seconds"),
-                "latency_ms": round((time.monotonic() - t2) * 1000),
-            }
-            if dam_stale:
-                degraded.append("thaiwater_dam")
-        except Exception as e:
+        dam_val, dam_err, dam_latency_ms = sec_results["dam"]
+        if dam_err is None:
+            try:
+                banglang_dam = dam_val
+                dam_stale = is_dam_stale(banglang_dam, now=now_ict)
+                banglang_dam["stale"] = dam_stale
+                banglang_dam["dam_fetched_at"] = now_ict.isoformat(timespec="seconds")
+                source_health["thaiwater_dam"] = {
+                    "status": "degraded" if dam_stale else "ok",
+                    "tier": "A",
+                    "stale": dam_stale,
+                    "storage_percent": banglang_dam.get("storage_percent"),
+                    "spillway_active": banglang_dam.get("spillway_active"),
+                    "fetched_at": now_ict.isoformat(timespec="seconds"),
+                    "latency_ms": dam_latency_ms,
+                }
+                if dam_stale:
+                    degraded.append("thaiwater_dam")
+            except Exception as e:
+                banglang_dam = None
+                dam_err = e
+        if dam_err is not None:
             degraded.append("thaiwater_dam")
             carried_dam, dam_fetched_at, dam_age_min = _try_carry_forward_dam(
                 prev_snap, now_ict
@@ -2052,7 +2088,7 @@ def run_pipeline(
                 source_health["thaiwater_dam"] = {
                     "status": "degraded",
                     "tier": "A",
-                    "error": str(e),
+                    "error": str(dam_err),
                     "carry_forward": True,
                     "degraded_exceeded_cap": False,
                     "stale": carried_dam.get("stale"),
@@ -2065,7 +2101,7 @@ def run_pipeline(
                 health_entry: dict[str, Any] = {
                     "status": "degraded",
                     "tier": "A",
-                    "error": str(e),
+                    "error": str(dam_err),
                     "carry_forward": False,
                     "degraded_exceeded_cap": True,
                 }
@@ -2077,13 +2113,6 @@ def run_pipeline(
 
         # 4. Secondary: Open-Meteo Weather Forecast (8 amphoes) + 30m reuse cache + <=6h carry-forward fallback
         weather_by_amphoe: dict[str, dict] = {}
-        reused_wx: dict[str, dict] | None = None
-        reused_ts: str | None = None
-        reused_age: float | None = None
-        if not force_weather:
-            reused_wx, reused_ts, reused_age = _try_reuse_previous_weather(
-                prev_snap, amphoes_reg, now_ict
-            )
         if reused_wx is not None:
             weather_by_amphoe = reused_wx
             source_health["open_meteo_weather"] = {
@@ -2096,18 +2125,18 @@ def run_pipeline(
                 "latency_ms": 0,
             }
         else:
-            try:
-                t3 = time.monotonic()
-                weather_by_amphoe = fetch_open_meteo_weather(amphoes_reg, now=now_ict)
+            wx_val, wx_err, wx_latency_ms = sec_results["weather"]
+            if wx_err is None:
+                weather_by_amphoe = wx_val
                 source_health["open_meteo_weather"] = {
                     "status": "ok",
                     "tier": "B",
                     "amphoes_covered": len(weather_by_amphoe),
                     "cached_reuse": False,
                     "fetched_at": now_ict.isoformat(timespec="seconds"),
-                    "latency_ms": round((time.monotonic() - t3) * 1000),
+                    "latency_ms": wx_latency_ms,
                 }
-            except Exception as e:
+            else:
                 degraded.append("open_meteo_weather")
                 carried_wx, wx_fetched_at, wx_age_min = _try_carry_forward_weather(
                     prev_snap, amphoes_reg, now_ict
@@ -2117,29 +2146,29 @@ def run_pipeline(
                     source_health["open_meteo_weather"] = {
                         "status": "degraded",
                         "tier": "B",
-                        "error": str(e),
+                        "error": str(wx_err),
                         "carry_forward": True,
                         "amphoes_covered": len(carried_wx),
                         "fetched_at": wx_fetched_at,
                         "cache_age_minutes": wx_age_min,
                     }
                 else:
-                    source_health["open_meteo_weather"] = {"status": "degraded", "tier": "B", "error": str(e)}
+                    source_health["open_meteo_weather"] = {"status": "degraded", "tier": "B", "error": str(wx_err)}
 
         # 5. Secondary: Open-Meteo GloFAS v4 Flood Forecast
         glofas_flood: list[dict] = []
-        try:
-            t4 = time.monotonic()
-            glofas_flood = fetch_glofas_flood()
+        glofas_val, glofas_err, glofas_latency_ms = sec_results["glofas"]
+        if glofas_err is None:
+            glofas_flood = glofas_val
             source_health["open_meteo_flood"] = {
                 "status": "ok",
                 "tier": "B",
                 "checkpoints": len(glofas_flood),
-                "latency_ms": round((time.monotonic() - t4) * 1000),
+                "latency_ms": glofas_latency_ms,
             }
-        except Exception as e:
+        else:
             degraded.append("open_meteo_flood")
-            source_health["open_meteo_flood"] = {"status": "degraded", "tier": "B", "error": str(e)}
+            source_health["open_meteo_flood"] = {"status": "degraded", "tier": "B", "error": str(glofas_err)}
 
         # Normalize, validate (Fail-Closed), and score all stations + 8 amphoes (0% UGC per DEC-020)
         stations, stats = normalize(
@@ -2202,7 +2231,7 @@ def run_pipeline(
         digest = content_hash(body)
         generated_at = now_ict.isoformat(timespec="seconds")
         payload = {**body, "generated_at": generated_at, "content_hash": digest}
-        payload_text = json.dumps(payload, ensure_ascii=False, indent=2)
+        payload_text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
         raw_sha256 = hashlib.sha256(payload_text.encode("utf-8")).hexdigest()
 
         ts = now_ict.strftime("%Y%m%d-%H%M%S")

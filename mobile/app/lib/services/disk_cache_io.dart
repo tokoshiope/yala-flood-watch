@@ -4,9 +4,34 @@ import 'dart:typed_data';
 /// Native IO implementation (iOS / macOS / Android) for atomic disk caching of snapshots and map tiles.
 bool get isFlutterTestEnv => Platform.environment.containsKey('FLUTTER_TEST');
 
+/// Resolve a persistent, OS-safe cache directory for the offline flood snapshot.
+/// On iOS/macOS, `$HOME/Library/Caches` persists across normal launches (unlike `tmp/`,
+/// which iOS purges aggressively) and is automatically excluded from iCloud backup.
+Directory _resolvePersistentSnapshotDir() {
+  final sep = Platform.pathSeparator;
+  final home = Platform.environment['HOME'];
+  if ((Platform.isIOS || Platform.isMacOS) && home != null && home.isNotEmpty) {
+    return Directory('$home${sep}Library${sep}Caches${sep}yala_flood_cache');
+  }
+  final xdg = Platform.environment['XDG_CACHE_HOME'];
+  if (xdg != null && xdg.isNotEmpty) {
+    return Directory('$xdg${sep}yala_flood_cache');
+  }
+  if (home != null && home.isNotEmpty) {
+    return Directory('$home$sep.cache${sep}yala_flood_cache');
+  }
+  return Directory.systemTemp;
+}
+
 File? _resolveSnapshotFile(Object? customFile, String defaultFilename) {
   if (customFile is File) return customFile;
   if (isFlutterTestEnv) return null;
+  final dir = _resolvePersistentSnapshotDir();
+  return File('${dir.path}${Platform.pathSeparator}$defaultFilename');
+}
+
+File? _resolveLegacyTempSnapshotFile(Object? customFile, String defaultFilename) {
+  if (customFile is File || isFlutterTestEnv) return null;
   return File('${Directory.systemTemp.path}${Platform.pathSeparator}$defaultFilename');
 }
 
@@ -19,6 +44,16 @@ Future<String?> readSnapshotFile(Object? customFile, String defaultFilename) asy
       if (txt.isNotEmpty) return txt;
     }
   } catch (_) {}
+  // Fallback to legacy tmp/ snapshot once during upgrade migration
+  final legacy = _resolveLegacyTempSnapshotFile(customFile, defaultFilename);
+  if (legacy != null && legacy.path != file.path) {
+    try {
+      if (await legacy.exists()) {
+        final txt = await legacy.readAsString();
+        if (txt.isNotEmpty) return txt;
+      }
+    } catch (_) {}
+  }
   return null;
 }
 
@@ -30,9 +65,19 @@ Future<bool> writeSnapshotFile(
   final file = _resolveSnapshotFile(customFile, defaultFilename);
   if (file == null) return false;
   try {
+    if (!await file.parent.exists()) {
+      await file.parent.create(recursive: true);
+    }
     final tmp = File('${file.path}.tmp');
     await tmp.writeAsString(content, flush: true);
     await tmp.rename(file.path);
+    // Clean up legacy tmp/ copy after successful write to persistent cache
+    final legacy = _resolveLegacyTempSnapshotFile(customFile, defaultFilename);
+    if (legacy != null && legacy.path != file.path) {
+      try {
+        if (await legacy.exists()) await legacy.delete();
+      } catch (_) {}
+    }
     return true;
   } catch (_) {
     return false;
@@ -41,10 +86,17 @@ Future<bool> writeSnapshotFile(
 
 Future<void> deleteSnapshotFile(Object? customFile, String defaultFilename) async {
   final file = _resolveSnapshotFile(customFile, defaultFilename);
-  if (file == null) return;
-  try {
-    if (await file.exists()) await file.delete();
-  } catch (_) {}
+  if (file != null) {
+    try {
+      if (await file.exists()) await file.delete();
+    } catch (_) {}
+  }
+  final legacy = _resolveLegacyTempSnapshotFile(customFile, defaultFilename);
+  if (legacy != null && legacy.path != file?.path) {
+    try {
+      if (await legacy.exists()) await legacy.delete();
+    } catch (_) {}
+  }
 }
 
 Directory _tileDir(String subdir) => Directory(

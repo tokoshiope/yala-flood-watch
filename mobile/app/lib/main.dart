@@ -123,20 +123,44 @@ class _YalaFloodAppState extends State<YalaFloodApp>
     navigator.pushNamed(target.route, arguments: target.argument);
   }
 
+  static final ThemeData _lightTheme = ThemeData(
+    useMaterial3: true,
+    colorScheme: ColorScheme.fromSeed(
+      seedColor: const Color(AppConfig.colorPrimary),
+    ),
+  );
+
+  static final ThemeData _darkTheme = ThemeData(
+    useMaterial3: true,
+    colorScheme: ColorScheme.fromSeed(
+      seedColor: const Color(0xFF38BDF8),
+      brightness: Brightness.dark,
+    ).copyWith(
+      primary: const Color(0xFF60A5FA),
+      onSurface: const Color(0xFFF8FAFC),
+      onSurfaceVariant: const Color(0xFFCBD5E1),
+    ),
+  );
+
   @override
   Widget build(BuildContext context) {
     return ChangeNotifierProvider<AlertProvider>.value(
       value: widget.provider,
-      child: Consumer<AlertProvider>(
-        builder: (context, provider, _) {
-          final settings = provider.settings;
-          final locale = switch (settings.languageCode) {
+      child: Selector<AlertProvider,
+          ({String languageCode, String themeMode, bool largeTextMode})>(
+        selector: (_, provider) => (
+          languageCode: provider.settings.languageCode,
+          themeMode: provider.settings.themeMode,
+          largeTextMode: provider.settings.largeTextMode,
+        ),
+        builder: (context, appPrefs, _) {
+          final locale = switch (appPrefs.languageCode) {
             'en' => const Locale('en', 'US'),
             'zh' => const Locale('zh'),
             'ms' => const Locale('ms'),
             _ => const Locale('th', 'TH'),
           };
-          final themeMode = switch (settings.themeMode) {
+          final themeMode = switch (appPrefs.themeMode) {
             'light' => ThemeMode.light,
             'dark' => ThemeMode.dark,
             _ => ThemeMode.system,
@@ -146,23 +170,8 @@ class _YalaFloodAppState extends State<YalaFloodApp>
             debugShowCheckedModeBanner: false,
             navigatorKey: navigatorKey,
             themeMode: themeMode,
-            theme: ThemeData(
-              useMaterial3: true,
-              colorScheme: ColorScheme.fromSeed(
-                seedColor: const Color(AppConfig.colorPrimary),
-              ),
-            ),
-            darkTheme: ThemeData(
-              useMaterial3: true,
-              colorScheme: ColorScheme.fromSeed(
-                seedColor: const Color(0xFF38BDF8),
-                brightness: Brightness.dark,
-              ).copyWith(
-                primary: const Color(0xFF60A5FA),
-                onSurface: const Color(0xFFF8FAFC),
-                onSurfaceVariant: const Color(0xFFCBD5E1),
-              ),
-            ),
+            theme: _lightTheme,
+            darkTheme: _darkTheme,
             localizationsDelegates: GlobalMaterialLocalizations.delegates,
             supportedLocales: const [
               Locale('th', 'TH'),
@@ -172,7 +181,7 @@ class _YalaFloodAppState extends State<YalaFloodApp>
             ],
             locale: locale,
             builder: (context, child) {
-              if (!settings.largeTextMode || child == null) {
+              if (!appPrefs.largeTextMode || child == null) {
                 return child ?? const SizedBox.shrink();
               }
               final mq = MediaQuery.of(context);

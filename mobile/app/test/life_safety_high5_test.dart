@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:yala_flood_app/l10n/app_strings.dart';
 import 'package:yala_flood_app/models/alert_settings.dart';
+import 'package:yala_flood_app/models/flood_snapshot.dart';
 import 'package:yala_flood_app/models/risk_level.dart';
 import 'package:yala_flood_app/models/station.dart';
 import 'package:yala_flood_app/screens/guide_screen.dart';
@@ -547,4 +548,234 @@ void main() {
       },
     );
   });
+
+  group('Phase 2 P0-LifeSafety: Station fail-closed staleness & direct-fallback amphoe parity', () {
+    test('Station.isStale fails closed on null/empty datetime and riskLevelAt suppresses stale danger', () {
+      const noTime = Station(
+        id: 10,
+        code: 'PAT002',
+        nameTh: 'เมืองยะลา',
+        amphoeTh: 'เมืองยะลา',
+        waterLevelMsl: 15.0,
+        leftBank: 13.85,
+        situationLevel: 5,
+        datetime: null,
+      );
+      expect(noTime.isStale(), isTrue);
+      expect(noTime.riskLevel, RiskLevel.unknown);
+
+      const emptyTime = Station(
+        id: 11,
+        code: 'PAT002',
+        nameTh: 'เมืองยะลา',
+        amphoeTh: 'เมืองยะลา',
+        waterLevelMsl: 15.0,
+        leftBank: 13.85,
+        situationLevel: 5,
+        datetime: '   ',
+      );
+      expect(emptyTime.isStale(), isTrue);
+      expect(emptyTime.riskLevel, RiskLevel.unknown);
+
+      // Direct fallback station (staleFromSnapshot == null) with >60 min old datetime -> unknown
+      final now = DateTime.utc(2026, 12, 11, 7, 0); // 14:00 ICT
+      const agedDirect = Station(
+        id: 12,
+        code: 'PAT002',
+        nameTh: 'เมืองยะลา',
+        amphoeTh: 'เมืองยะลา',
+        waterLevelMsl: 15.0,
+        leftBank: 13.85,
+        situationLevel: 5,
+        datetime: '2026-12-11 11:00', // 3h old
+      );
+      expect(agedDirect.isStale(now: now), isTrue);
+      expect(agedDirect.riskLevelAt(now: now), RiskLevel.unknown);
+
+      // Fresh direct fallback station at `now` -> danger (Lv 5)
+      const freshDirect = Station(
+        id: 13,
+        code: 'PAT002',
+        nameTh: 'เมืองยะลา',
+        amphoeTh: 'เมืองยะลา',
+        waterLevelMsl: 15.0,
+        leftBank: 13.85,
+        situationLevel: 5,
+        datetime: '2026-12-11 13:50', // 10m old
+      );
+      expect(freshDirect.isStale(now: now), isFalse);
+      expect(freshDirect.riskLevelAt(now: now), RiskLevel.danger);
+    });
+
+    test('AlertProvider direct ThaiWater fallback bypasses stale _snapshot.amphoes in amphoeAlertLevel', () async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+
+      // Seed an aged Lv 1 cached snapshot in prefs
+      final staleSnap = _buildValidSnapshot(
+        generatedAt: '2026-12-10T08:00:00+07:00',
+        contentHash: 'stale_lv1_hash',
+        stationStale: false,
+        situationLevel: 3,
+      );
+      await prefs.setString('yala_flood_snapshot_v2', jsonEncode(staleSnap));
+
+      // CDN fails -> direct ThaiWater API returns a live Lv 5 flood in เมืองยะลา
+      final now = DateTime.utc(2026, 12, 11, 7, 0); // 14:00 ICT
+      final liveFloodStation = Station(
+        id: 20,
+        code: 'PAT002',
+        nameTh: 'เมืองยะลา',
+        amphoeTh: 'เมืองยะลา',
+        lat: 6.675,
+        lng: 101.286,
+        waterLevelMsl: 14.50, // > 13.85 bank -> Lv 5 danger
+        waterLevelMslPrev: 14.10,
+        leftBank: 13.85,
+        situationLevel: 5,
+        datetime: '2026-12-11 13:50',
+      );
+      final liveService = _StaticThaiWaterService(
+        StationFetchResult(
+          stations: [liveFloodStation],
+          source: WaterSource.network,
+          updatedAt: now,
+        ),
+      );
+      final snapService = SnapshotService(
+        client: MockClient((_) async => http.Response('cdn down', 503)),
+        preferences: prefs,
+        cdnBaseUrlOverride: 'https://cdn.example.com/snapshots',
+        useDiskCache: false,
+      );
+      final provider = AlertProvider(
+        waterService: liveService,
+        snapshotService: snapService,
+        clock: () => now,
+      );
+
+      await provider.refresh();
+
+      expect(provider.isDirectFallbackActive, isTrue);
+      expect(provider.source, WaterSource.network);
+      expect(provider.noticeTh, isNotNull);
+      // Must reflect live Lv 5 flood from direct ThaiWater, NOT stale Lv 1 snapshot!
+      expect(provider.amphoeAlertLevel('เมืองยะลา'), AlertLevel.danger);
+    });
+  });
+
+  group('Phase 3 Tier L: Multi-Signal Local Alert Parity (Dam / Heavy Rain / Kabang 0-gauge)', () {
+    test('AlertEngine.evaluate fires local alert on Bang Lang Dam spillway release with normal river level', () {
+      const engine = AlertEngine();
+      final now = DateTime.utc(2026, 12, 11, 7, 0); // 14:00 ICT
+      const normalStation = Station(
+        id: 30,
+        code: 'PAT002',
+        nameTh: 'เมืองยะลา',
+        amphoeTh: 'เมืองยะลา',
+        waterLevelMsl: 12.60, // normal (< 13.30 watch)
+        waterLevelMslPrev: 12.60,
+        leftBank: 13.85,
+        situationLevel: 3,
+        datetime: '2026-12-11 13:50',
+      );
+      final damSnap = FloodSnapshot(
+        formulaVersion: 5,
+        generatedAtIso: '2026-12-11T13:55:00+07:00',
+        contentHash: 'dam_spillway_hash',
+        rainGaugeCount: 87,
+        bangLangDam: const BangLangDamStatus(
+          storagePercent: 92.0,
+          storageMcm: 1338.0,
+          releasedDailyMcm: 28.0,
+          inflowDailyMcm: 95.0,
+          spilledMcm: 4.5,
+          spillwayActive: true,
+          observedAt: '2026-12-11 13:00',
+          stale: false,
+        ),
+        amphoes: const [
+          AmphoeForecastSummary(
+            amphoeTh: 'เมืองยะลา',
+            basinTh: 'ลุ่มน้ำปัตตานี',
+            level: 4,
+            score: 48.0,
+            labelTh: 'เตือนภัยสูง',
+            actionTh: 'เตรียมพร้อมอพยพทันที',
+            rain1hMaxMm: 5.0,
+            rain24hMaxMm: 20.0,
+            forecast24hMm: 15.0,
+            forecast72hMm: 30.0,
+            hourlyNext24h: [],
+            shouldPush: true,
+            waterStationCount: 2,
+            leadTimeHours: '6–12 ชม.',
+          ),
+        ],
+        stations: const [normalStation],
+      );
+
+      final alerts = engine.evaluate(
+        stations: const [normalStation],
+        snapshot: damSnap,
+        now: now,
+      );
+      expect(alerts, isNotEmpty);
+      expect(alerts.first.amphoeTh, 'เมืองยะลา');
+      expect(alerts.first.level, RiskLevel.high);
+      expect(alerts.first.pushed, isTrue);
+      expect(alerts.first.leadTimeHours, '6–12 ชม.');
+    });
+
+    test('AlertEngine.evaluate fires local alert for 0-gauge amphoe (อ.กาบัง) on heavy flash-flood rain', () {
+      const engine = AlertEngine();
+      final now = DateTime.utc(2026, 12, 11, 7, 0); // 14:00 ICT
+      final kabangSnap = FloodSnapshot(
+        formulaVersion: 5,
+        generatedAtIso: '2026-12-11T13:55:00+07:00',
+        contentHash: 'kabang_rain_hash',
+        rainGaugeCount: 87,
+        amphoes: const [
+          AmphoeForecastSummary(
+            amphoeTh: 'กาบัง',
+            basinTh: 'ลุ่มน้ำสายบุรี',
+            level: 3,
+            score: 36.0,
+            labelTh: 'เตือนภัย',
+            actionTh: 'ขนย้ายทรัพย์สินขึ้นที่สูง',
+            rain1hMaxMm: 55.0,
+            rain24hMaxMm: 140.0,
+            rain72hMm: 210.0,
+            api7dMm: 110.0,
+            forecast6hMm: 30.0,
+            forecast24hMm: 70.0,
+            forecast72hMm: 120.0,
+            hourlyNext24h: [],
+            shouldPush: true,
+            waterStationCount: 0,
+          ),
+        ],
+        stations: const [],
+      );
+
+      final alerts = engine.evaluate(
+        stations: const [],
+        snapshot: kabangSnap,
+        now: now,
+      );
+      expect(alerts, hasLength(1));
+      expect(alerts.first.stationCode, 'AMPHOE_กาบัง');
+      expect(alerts.first.amphoeTh, 'กาบัง');
+      expect(alerts.first.level, RiskLevel.warning);
+      expect(alerts.first.pushed, isTrue);
+    });
+  });
+}
+
+class _StaticThaiWaterService extends ThaiWaterService {
+  _StaticThaiWaterService(this._result);
+  final StationFetchResult _result;
+
+  @override
+  Future<StationFetchResult> fetch({bool forceRefresh = false}) async => _result;
 }

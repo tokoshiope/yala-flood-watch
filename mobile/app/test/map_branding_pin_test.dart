@@ -392,7 +392,7 @@ void main() {
           'bank_m': 260.0,
           'situation_level': 3,
           'stale': false,
-          'datetime': nowStr,
+          'observed_at': nowStr,
         },
         {
           'id': 102,
@@ -406,7 +406,7 @@ void main() {
           'bank_m': 16.5,
           'situation_level': includeCritical ? 5 : 3,
           'stale': false,
-          'datetime': nowStr,
+          'observed_at': nowStr,
         },
       ];
     }

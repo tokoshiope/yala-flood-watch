@@ -10,6 +10,12 @@ import 'package:yala_flood_app/services/alert_engine.dart';
 import 'package:yala_flood_app/services/notification_service.dart';
 import 'package:yala_flood_app/services/snapshot_service.dart';
 
+String _freshIctNowString() {
+  final ict = DateTime.now().toUtc().add(const Duration(hours: 7));
+  String two(int n) => n.toString().padLeft(2, '0');
+  return '${ict.year}-${two(ict.month)}-${two(ict.day)} ${two(ict.hour)}:${two(ict.minute)}';
+}
+
 Station _station({
   required String code,
   String name = 'สถานีทดสอบ',
@@ -19,6 +25,7 @@ Station _station({
   int? situation,
   String amphoe = 'เมืองยะลา',
   String tumbon = 'สะเตง',
+  String? datetime,
 }) {
   return Station(
     id: code.hashCode,
@@ -30,6 +37,7 @@ Station _station({
     situationLevel: situation,
     amphoeTh: amphoe,
     tumbonTh: tumbon,
+    datetime: datetime ?? _freshIctNowString(),
   );
 }
 
@@ -457,7 +465,7 @@ void main() {
     });
 
     test('evaluate() คงระดับผ่าน Hysteresis 3 ชม. แม้น้ำลดลงต่ำกว่าเส้นเฝ้าระวังชั่วคราว', () {
-      final t0 = DateTime(2026, 11, 27, 10, 0);
+      final t0 = DateTime.parse('2026-11-27T10:00:00+07:00');
       final memory = {
         'X.40A': StationAlertMemory(
           level: AlertLevel.high,
@@ -467,7 +475,13 @@ void main() {
       };
       final held = engine.evaluate(
         stations: [
-          _station(code: 'X.40A', wl: 14.80, prev: 15.20, bank: 16.50),
+          _station(
+            code: 'X.40A',
+            wl: 14.80,
+            prev: 15.20,
+            bank: 16.50,
+            datetime: '2026-11-27 10:55',
+          ),
         ],
         memoryByStation: memory,
         now: t0.add(const Duration(hours: 1)),
@@ -478,7 +492,13 @@ void main() {
 
       final released = engine.evaluate(
         stations: [
-          _station(code: 'X.40A', wl: 14.80, prev: 15.20, bank: 16.50),
+          _station(
+            code: 'X.40A',
+            wl: 14.80,
+            prev: 15.20,
+            bank: 16.50,
+            datetime: '2026-11-27 13:00',
+          ),
         ],
         memoryByStation: memory,
         now: t0.add(const Duration(hours: 3, minutes: 5)),
@@ -487,14 +507,15 @@ void main() {
     });
 
     test('สร้างแจ้งเตือนเฉพาะสถานีที่ถึงเกณฑ์ และไม่ซ้ำใน Cooldown 30 นาที', () {
+      const obs = '2026-11-24 11:55';
       final stations = [
-        _station(code: 'DANGER', wl: 16.60, bank: 16.50),
-        _station(code: 'HIGH', wl: 16.25, bank: 16.50),
-        _station(code: 'WARN', wl: 15.80, bank: 16.50),
-        _station(code: 'WATCH', wl: 15.20, bank: 16.50),
-        _station(code: 'NORMAL', wl: 14.00, bank: 16.50),
+        _station(code: 'DANGER', wl: 16.60, bank: 16.50, datetime: obs),
+        _station(code: 'HIGH', wl: 16.25, bank: 16.50, datetime: obs),
+        _station(code: 'WARN', wl: 15.80, bank: 16.50, datetime: obs),
+        _station(code: 'WATCH', wl: 15.20, bank: 16.50, datetime: obs),
+        _station(code: 'NORMAL', wl: 14.00, bank: 16.50, datetime: obs),
       ];
-      final now = DateTime(2026, 11, 24, 12, 0);
+      final now = DateTime.parse('2026-11-24T12:00:00+07:00');
       final first = engine.evaluate(stations: stations, now: now);
       expect(first.map((a) => a.stationCode).toSet(), {'DANGER', 'HIGH', 'WARN'});
       expect(first.first.level, RiskLevel.danger);

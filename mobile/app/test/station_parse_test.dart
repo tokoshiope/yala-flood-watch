@@ -25,6 +25,9 @@ void main() {
       );
     });
 
+    // Fixture observations are 2026-11-23 19:00–20:10 ICT (12:00–13:10 UTC)
+    final fixtureNow = DateTime.utc(2026, 11, 23, 13, 0);
+
     test('แปลงสถานี PAT002 เมืองยะลา ถูกต้อง', () {
       final station = Station.fromThaiWaterJson(records.first);
       expect(station.code, 'PAT002');
@@ -37,7 +40,7 @@ void main() {
       expect(station.leftBank, 13.85);
       expect(station.situationLevel, 4);
       // formula_version = 5 (DEC-022): PAT002 watch=13.30, bank=13.85; 13.00 ในระดับควบคุมปกติ -> ปกติ (Lv 1)
-      expect(station.riskLevel, RiskLevel.normal);
+      expect(station.riskLevelAt(now: fixtureNow), RiskLevel.normal);
       expect(station.remainingToBank, closeTo(0.85, 0.001));
       expect(station.hasBank, isTrue);
       expect(station.trend, WaterTrend.steady);
@@ -65,7 +68,7 @@ void main() {
       expect(station.situationLevel, isNull);
       expect(station.hasBank, isTrue);
       // น้ำ 35.02 ตลิ่ง 40.30 → เหลือ 5.28 ม. → ปกติ
-      expect(station.riskLevel, RiskLevel.normal);
+      expect(station.riskLevelAt(now: fixtureNow), RiskLevel.normal);
       expect(station.remainingToBank, closeTo(5.28, 0.01));
     });
 

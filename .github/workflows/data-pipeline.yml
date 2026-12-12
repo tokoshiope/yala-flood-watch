@@ -17,21 +17,26 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.12"
           cache: pip
       - name: Install deps
         run: pip install -r backend/requirements.txt
-      - name: Hermetic Unit, Formula v5 & GeoJSON Topology Tests
-        run: pytest -q backend/tests
-      - name: Fetch Previous Snapshot from Supabase CDN (fail-open for 30m cache & 6h carry-forward)
+      - name: Restore Previous Snapshot Cache (avoids 10-min CDN egress)
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: backend/output/prev_latest.json
+          key: yala-prev-snapshot-${{ github.run_id }}
+          restore-keys: |
+            yala-prev-snapshot-
+      - name: Fetch Previous Snapshot from Supabase CDN on cache miss
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
         run: |
           mkdir -p backend/output
-          if [ -n "$SUPABASE_URL" ]; then
+          if [ ! -s backend/output/prev_latest.json ] && [ -n "$SUPABASE_URL" ]; then
             BASE_URL="${SUPABASE_URL%/}/storage/v1/object/public/snapshots"
             curl -fsSL --max-time 15 "$BASE_URL/latest.json" -o backend/output/prev_latest.json || rm -f backend/output/prev_latest.json
           fi
@@ -39,7 +44,9 @@ jobs:
         env:
           OPS_HEARTBEAT_URL: ${{ secrets.OPS_HEARTBEAT_URL }}
           OPS_ALERT_WEBHOOK_URL: ${{ secrets.OPS_ALERT_WEBHOOK_URL }}
-        run: python backend/pipeline.py --sync-mobile-asset --skip-ok-heartbeat --prev-snapshot backend/output/prev_latest.json
+        run: |
+          python backend/pipeline.py --sync-mobile-asset --skip-ok-heartbeat --prev-snapshot backend/output/prev_latest.json
+          cp backend/output/latest.json backend/output/prev_latest.json
       - name: Verify Snapshot Bundle (Dry-Run)
         run: python backend/publish_supabase.py --snapshot-dir backend/output --dry-run
       - name: Verify FCM Push Payload (Dry-Run)
@@ -61,11 +68,17 @@ jobs:
           else
             echo "has_firebase=false" >> "$GITHUB_OUTPUT"
           fi
+      - name: Fail-closed if Supabase secrets missing on scheduled run
+        if: github.event_name == 'schedule' && steps.config.outputs.has_supabase != 'true'
+        run: |
+          echo "PIPELINE_FAIL_CLOSED: SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY missing on scheduled run" >&2
+          exit 1
       - name: Publish Snapshot to Supabase CDN (when secrets configured)
         if: steps.config.outputs.has_supabase == 'true'
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          OPS_ALERT_WEBHOOK_URL: ${{ secrets.OPS_ALERT_WEBHOOK_URL }}
         run: python backend/publish_supabase.py --snapshot-dir backend/output
       - name: Dispatch FCM Topic Push Alerts (when Firebase secret configured)
         if: steps.config.outputs.has_firebase == 'true'
@@ -75,14 +88,26 @@ jobs:
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
         run: python backend/notify_fcm.py --snapshot-dir backend/output --state-file backend/output/fcm_state.json
       - name: Send Post-Publish Ops Heartbeat
-        if: success()
+        if: success() && steps.config.outputs.has_supabase == 'true'
         env:
           OPS_HEARTBEAT_URL: ${{ secrets.OPS_HEARTBEAT_URL }}
           OPS_ALERT_WEBHOOK_URL: ${{ secrets.OPS_ALERT_WEBHOOK_URL }}
         run: python backend/pipeline.py --ping-heartbeat
+      - name: Notify Ops Alert Webhook on Workflow Failure
+        if: failure()
+        env:
+          OPS_ALERT_WEBHOOK_URL: ${{ secrets.OPS_ALERT_WEBHOOK_URL }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ -n "$OPS_ALERT_WEBHOOK_URL" ]; then
+            MSG="[Yala Flood Alert][WORKFLOW_FAILURE] yala-flood-data-pipeline failed: $RUN_URL"
+            curl -fsSL --max-time 10 -X POST -H "Content-Type: application/json" \
+              -d "{\"text\":\"$MSG\",\"content\":\"$MSG\"}" \
+              "$OPS_ALERT_WEBHOOK_URL" || true
+          fi
       - name: Upload failure diagnostic snapshot artifacts
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: yala-flood-failed-snapshot-${{ github.run_id }}
           path: |

@@ -37,7 +37,10 @@ void main() {
       expect(result.source, WaterSource.network);
       expect(result.stations.length, 14);
       // ใน fixture วันแดดออกปกติ PAT002 (13.00 vs watch 13.30) อยู่ในเกณฑ์ปกติ ปลอด false alarm -> RiskLevel.normal
-      expect(result.stations.first.riskLevel, RiskLevel.normal);
+      expect(
+        result.stations.first.riskLevelAt(now: DateTime.utc(2026, 11, 23, 13, 0)),
+        RiskLevel.normal,
+      );
       // ต้องเก็บแคชไว้ด้วย
       expect(prefs.getString(AppConfig.cacheStationsKey), isNotNull);
       expect(prefs.getInt(AppConfig.cacheUpdatedAtKey), isNotNull);

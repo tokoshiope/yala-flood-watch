@@ -279,3 +279,82 @@ def test_verify_snapshot_integrity_fail_closed_guards(tmp_path: Path):
     (tmp_path / "manifest.json").write_text(json.dumps({"content_hash": h_amp}), encoding="utf-8")
     with pytest.raises(NF.NotifyError, match="8 Yala amphoes"):
         NF.verify_snapshot_integrity(tmp_path)
+
+
+# ── 5. Durable Remote State Read Resilience & No-Op Write Skipping ──────────
+
+
+def test_load_state_from_supabase_distinguishes_404_vs_transient_error_and_retries(monkeypatch):
+    class _Resp:
+        def __init__(self, status_code: int, payload=None, text: str = ""):
+            self.status_code = status_code
+            self._payload = payload
+            self.text = text
+
+        def json(self):
+            return self._payload
+
+    # 1) 404 -> ("missing", {}) without retrying
+    calls = []
+    monkeypatch.setattr(NF.requests, "get", lambda url, **kw: (calls.append(url), _Resp(404))[1])
+    status, data = NF.load_state_from_supabase_checked(
+        supabase_url="https://example.supabase.co",
+        service_key="test-key",
+        max_retries=2,
+        retry_backoff=0,
+    )
+    assert status == "missing" and data == {}
+    assert len(calls) == 1
+
+    # 2) Transient 503 then 200 -> retries and succeeds
+    seq = iter([_Resp(503), _Resp(200, {"yala_flood_all": {"level": 3, "sent_at": 100.0}})])
+    calls.clear()
+    monkeypatch.setattr(NF.requests, "get", lambda url, **kw: (calls.append(url), next(seq))[1])
+    status, data = NF.load_state_from_supabase_checked(
+        supabase_url="https://example.supabase.co",
+        service_key="test-key",
+        max_retries=2,
+        retry_backoff=0,
+    )
+    assert status == "ok" and "yala_flood_all" in data
+    assert len(calls) == 2
+
+    # 3) Persistent 503 -> exhausts retries (3 attempts) and returns ("error", None)
+    calls.clear()
+    monkeypatch.setattr(NF.requests, "get", lambda url, **kw: (calls.append(url), _Resp(503))[1])
+    status, data = NF.load_state_from_supabase_checked(
+        supabase_url="https://example.supabase.co",
+        service_key="test-key",
+        max_retries=2,
+        retry_backoff=0,
+    )
+    assert status == "error" and data is None
+    assert len(calls) == 3
+
+
+def test_main_skips_remote_save_on_unchanged_state_and_on_transient_read_error(tmp_path: Path, monkeypatch):
+    body = {
+        "schema_version": 2,
+        "formula_version": 5,
+        "province": {"code": "95", "name": "ยะลา"},
+        "amphoes": [{"amphoe": a, "assessment": {"level": 1, "should_push": False}} for a in NF.AMPHOE_TOPIC_MAP],
+        "stations": [],
+    }
+    h = P.content_hash(body)
+    (tmp_path / "latest.json").write_text(json.dumps(body), encoding="utf-8")
+    (tmp_path / "manifest.json").write_text(json.dumps({"content_hash": h}), encoding="utf-8")
+
+    saves = []
+    monkeypatch.setattr(NF, "save_state_to_supabase", lambda st, **kw: (saves.append(st), True)[1])
+
+    # Dry day with unchanged empty state -> 0 remote writes
+    monkeypatch.setattr(NF, "load_state_from_supabase_checked", lambda **kw: ("ok", {}))
+    rc = NF.main(["--snapshot-dir", str(tmp_path)])
+    assert rc == 0
+    assert saves == []
+
+    # Transient remote read error -> never overwrites remote cooldown state
+    monkeypatch.setattr(NF, "load_state_from_supabase_checked", lambda **kw: ("error", None))
+    rc = NF.main(["--snapshot-dir", str(tmp_path)])
+    assert rc == 0
+    assert saves == []

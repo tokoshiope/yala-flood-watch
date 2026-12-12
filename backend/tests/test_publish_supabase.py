@@ -286,6 +286,39 @@ def test_publish_logs_non_fatal_warning_when_prune_http_fails(monkeypatch, tmp_p
     assert "prune_warning=1" in captured.out
 
 
+def test_publish_emits_ops_webhook_warning_when_prune_raises(monkeypatch, tmp_path, capsys):
+    bundle_dir = _make_valid_bundle(tmp_path)
+    webhook_calls: list[tuple[str, dict]] = []
+
+    def fake_post(url, headers=None, data=None, json=None, timeout=None):
+        if url == "https://hooks.example.com/ops-alert":
+            webhook_calls.append((url, json or {}))
+            return _FakeResponse(200, {"ok": True})
+        if "/rest/v1/rpc/purge_expired_reports" in url:
+            return _FakeResponse(200, 0)
+        return _FakeResponse(200, {"Key": "ok"})
+
+    def boom_prune(**kwargs):
+        raise RuntimeError("simulated prune outage")
+
+    monkeypatch.setattr(PUB.requests, "post", fake_post)
+    monkeypatch.setattr(PUB.P.requests, "post", fake_post)
+    monkeypatch.setattr(PUB, "prune_snapshot_history", boom_prune)
+    monkeypatch.setenv("SUPABASE_URL", "https://example.supabase.co")
+    monkeypatch.setenv("SUPABASE_SERVICE_ROLE_KEY", "service-role-key")
+    monkeypatch.setenv("OPS_ALERT_WEBHOOK_URL", "https://hooks.example.com/ops-alert")
+
+    rc = PUB.publish(bundle_dir, bucket="snapshots", dry_run=False, keep_history=72)
+    captured = capsys.readouterr()
+
+    assert rc == 0
+    assert "PRUNE_WARNING" in captured.err
+    assert "PUBLISHED_OK" in captured.out
+    assert len(webhook_calls) == 1
+    assert "PRUNE_WARNING" in webhook_calls[0][1].get("text", "")
+    assert "simulated prune outage" in webhook_calls[0][1].get("text", "")
+
+
 def test_migration_0002_drops_legacy_ugc_view_safely():
     sql_path = BACKEND_DIR.parent / "supabase" / "migrations" / "0002_drop_legacy_ugc_view.sql"
     sql = sql_path.read_text(encoding="utf-8")
@@ -294,3 +327,16 @@ def test_migration_0002_drops_legacy_ugc_view_safely():
     assert "FROM PUBLIC, anon, authenticated;" in sql
     assert "DROP TABLE" not in sql.upper()
     assert "ev-snapshots" not in sql.lower() or "zero impact on ev in 1" in sql.lower()
+
+
+def test_migration_0003_security_advisor_hardening_is_yala_only_and_pins_pg_temp():
+    sql_path = BACKEND_DIR.parent / "supabase" / "migrations" / "0003_security_advisor_hardening.sql"
+    sql = sql_path.read_text(encoding="utf-8")
+    assert "SET search_path = public, pg_temp;" in sql
+    assert "ALTER FUNCTION public.submit_community_report(" in sql
+    assert "ALTER FUNCTION public.purge_expired_reports()" in sql
+    assert "REVOKE ALL ON TABLE public.community_reports FROM PUBLIC, anon, authenticated;" in sql
+    assert "DROP TABLE" not in sql.upper()
+    assert "station_reports" not in sql.lower()
+    assert "handoff_events" not in sql.lower()
+    assert "ev-snapshots" not in sql.lower()

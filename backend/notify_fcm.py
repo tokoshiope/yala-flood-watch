@@ -251,6 +251,60 @@ def verify_snapshot_integrity(snapshot_dir: Path) -> dict[str, Any]:
     return payload
 
 
+def load_state_from_supabase_checked(
+    *,
+    supabase_url: str | None = None,
+    service_key: str | None = None,
+    bucket: str = "snapshots",
+    object_path: str = "state/fcm_state.json",
+    max_retries: int = 2,
+    retry_backoff: float = 0.5,
+) -> tuple[str, dict[str, Any] | None]:
+    """Load durable FCM cooldown state from Supabase Storage, distinguishing 404 vs transient errors.
+
+    Returns a tuple `(status, data)`:
+      - `("ok", dict)`          — state loaded cleanly
+      - `("missing", {})`       — object does not exist yet (404 / Storage 400 not_found)
+      - `("unconfigured", None)`— SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY not configured
+      - `("error", None)`       — transient network/5xx/parse error after retries
+    """
+    base = (supabase_url or os.environ.get("SUPABASE_URL", "")).strip().rstrip("/")
+    key = (service_key or os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "")).strip()
+    if not base.startswith("https://") or not key:
+        return "unconfigured", None
+    url = f"{base}/storage/v1/object/{bucket}/{object_path.lstrip('/')}"
+    headers = {"Authorization": f"Bearer {key}", "apikey": key}
+
+    attempts = max(1, int(max_retries) + 1)
+    for attempt in range(attempts):
+        try:
+            resp = requests.get(url, headers=headers, timeout=10)
+            if resp.status_code == 200:
+                data = resp.json()
+                if isinstance(data, dict):
+                    return "ok", data
+                return "error", None
+            if resp.status_code == 404:
+                return "missing", {}
+            # Supabase Storage sometimes returns HTTP 400 with {"statusCode":"404","error":"not_found"}
+            if resp.status_code == 400:
+                body_lower = (resp.text or "").lower()
+                if "not_found" in body_lower or '"404"' in body_lower or "not found" in body_lower:
+                    return "missing", {}
+            if resp.status_code in (429, 500, 502, 503, 504) and attempt < attempts - 1:
+                if retry_backoff > 0:
+                    time.sleep(retry_backoff * (attempt + 1))
+                continue
+            return "error", None
+        except Exception:
+            if attempt < attempts - 1:
+                if retry_backoff > 0:
+                    time.sleep(retry_backoff * (attempt + 1))
+                continue
+            return "error", None
+    return "error", None
+
+
 def load_state_from_supabase(
     *,
     supabase_url: str | None = None,
@@ -259,23 +313,13 @@ def load_state_from_supabase(
     object_path: str = "state/fcm_state.json",
 ) -> dict[str, Any] | None:
     """Load durable FCM cooldown state from Supabase Storage (avoids GitHub cache 7-day eviction)."""
-    base = (supabase_url or os.environ.get("SUPABASE_URL", "")).strip().rstrip("/")
-    key = (service_key or os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "")).strip()
-    if not base.startswith("https://") or not key:
-        return None
-    url = f"{base}/storage/v1/object/{bucket}/{object_path.lstrip('/')}"
-    try:
-        resp = requests.get(
-            url,
-            headers={"Authorization": f"Bearer {key}", "apikey": key},
-            timeout=10,
-        )
-        if resp.status_code == 200:
-            data = resp.json()
-            return data if isinstance(data, dict) else None
-    except Exception:
-        return None
-    return None
+    status, data = load_state_from_supabase_checked(
+        supabase_url=supabase_url,
+        service_key=service_key,
+        bucket=bucket,
+        object_path=object_path,
+    )
+    return data if status == "ok" else None
 
 
 def save_state_to_supabase(
@@ -667,8 +711,23 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         snapshot = verify_snapshot_integrity(snapshot_dir)
-        remote_state = None if args.dry_run else load_state_from_supabase()
-        state = remote_state if remote_state is not None else load_state(state_path)
+        remote_state_read_failed = False
+        if args.dry_run:
+            state = load_state(state_path)
+        else:
+            remote_status, remote_state = load_state_from_supabase_checked()
+            if remote_status == "ok" and remote_state is not None:
+                state = remote_state
+            elif remote_status == "error":
+                remote_state_read_failed = True
+                print(
+                    "FCM_STATE_READ_WARNING: transient Supabase state read error after retries; "
+                    "will not overwrite remote cooldown state",
+                    file=sys.stderr,
+                )
+                state = load_state(state_path)
+            else:
+                state = load_state(state_path)
         messages = build_fcm_messages(snapshot, state, now_ts=now_ts)
         try:
             sent = dispatch_messages(
@@ -681,13 +740,16 @@ def main(argv: list[str] | None = None) -> int:
             if not args.dry_run and partial_exc.sent_messages:
                 next_state = reconcile_state(snapshot, state, partial_exc.sent_messages, now_ts)
                 save_state(state_path, next_state)
-                save_state_to_supabase(next_state)
+                if not remote_state_read_failed and next_state != state:
+                    save_state_to_supabase(next_state)
             print(f"FCM_NOTIFY_PARTIAL_ERROR: {partial_exc}", file=sys.stderr)
             return 1
         if not args.dry_run:
             next_state = reconcile_state(snapshot, state, messages if sent else [], now_ts)
-            save_state(state_path, next_state)
-            save_state_to_supabase(next_state)
+            if next_state != state:
+                save_state(state_path, next_state)
+                if not remote_state_read_failed:
+                    save_state_to_supabase(next_state)
         mode = "FCM_DRY_RUN_OK" if args.dry_run else "FCM_SENT_OK"
         print(f"{mode} count={len(sent)} topics={sent}")
         return 0
