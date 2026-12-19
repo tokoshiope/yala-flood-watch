@@ -7,6 +7,7 @@ from datetime import datetime
 from pathlib import Path
 
 import pytest
+import requests
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND_DIR))
@@ -16,10 +17,11 @@ import publish_supabase as PUB  # noqa: E402
 
 
 class _FakeResponse:
-    def __init__(self, status_code: int, payload=None, text: str = ""):
+    def __init__(self, status_code: int, payload=None, text: str = "", headers: dict | None = None):
         self.status_code = status_code
         self._payload = payload
         self.text = text if text else (json.dumps(payload) if payload is not None else "")
+        self.headers = headers or {}
 
     def json(self):
         return self._payload
@@ -340,3 +342,177 @@ def test_migration_0003_security_advisor_hardening_is_yala_only_and_pins_pg_temp
     assert "station_reports" not in sql.lower()
     assert "handoff_events" not in sql.lower()
     assert "ev-snapshots" not in sql.lower()
+
+
+def test_upload_object_retries_on_http_520_and_succeeds(monkeypatch, tmp_path):
+    target = tmp_path / "latest.json"
+    target.write_text('{"ok": true}', encoding="utf-8")
+    responses = [
+        _FakeResponse(520, text="Cloudflare Origin Error"),
+        _FakeResponse(520, text="Cloudflare Origin Error"),
+        _FakeResponse(200, {"Key": "snapshots/latest.json"}),
+    ]
+    calls: list[dict] = []
+    sleeps: list[float] = []
+
+    def fake_post(url, headers=None, data=None, timeout=None):
+        calls.append({"url": url, "headers": dict(headers or {}), "data": data, "timeout": timeout})
+        return responses.pop(0)
+
+    monkeypatch.setattr(PUB.requests, "post", fake_post)
+    monkeypatch.setattr(PUB.time, "sleep", sleeps.append)
+
+    PUB._upload_object(
+        supabase_url="https://example.supabase.co",
+        service_key="service-role-key",
+        bucket="snapshots",
+        object_path="latest.json",
+        file_path=target,
+        cache_control="public, max-age=120",
+    )
+
+    assert len(calls) == 3
+    assert sleeps == [1, 2]
+    assert all(c["headers"].get("x-upsert") == "true" for c in calls)
+
+
+def test_upload_object_honors_numeric_retry_after_capped(monkeypatch, tmp_path):
+    target = tmp_path / "latest.json"
+    target.write_text('{"ok": true}', encoding="utf-8")
+    responses = [
+        _FakeResponse(429, text="rate limited", headers={"Retry-After": "3"}),
+        _FakeResponse(503, text="unavailable", headers={"Retry-After": "60"}),
+        _FakeResponse(201, {"Key": "snapshots/latest.json"}),
+    ]
+    sleeps: list[float] = []
+
+    def fake_post(url, headers=None, data=None, timeout=None):
+        return responses.pop(0)
+
+    monkeypatch.setattr(PUB.requests, "post", fake_post)
+    monkeypatch.setattr(PUB.time, "sleep", sleeps.append)
+
+    PUB._upload_object(
+        supabase_url="https://example.supabase.co",
+        service_key="service-role-key",
+        bucket="snapshots",
+        object_path="latest.json",
+        file_path=target,
+        cache_control="public, max-age=120",
+    )
+
+    assert sleeps == [3.0, 8.0]
+
+
+def test_publish_fail_closed_when_http_520_exhausted_never_uploads_manifest(monkeypatch, tmp_path, capsys):
+    bundle_dir = _make_valid_bundle(tmp_path)
+    attempted_urls: list[str] = []
+    sleeps: list[float] = []
+
+    def fake_post(url, headers=None, data=None, json=None, timeout=None):
+        attempted_urls.append(url)
+        if url.endswith("/snapshots/latest.json"):
+            return _FakeResponse(520, text="<html>520: Web server is returning an unknown error</html>")
+        return _FakeResponse(200, {"Key": "ok"})
+
+    monkeypatch.setattr(PUB.requests, "post", fake_post)
+    monkeypatch.setattr(PUB.time, "sleep", sleeps.append)
+    monkeypatch.setenv("SUPABASE_URL", "https://example.supabase.co")
+    monkeypatch.setenv("SUPABASE_SERVICE_ROLE_KEY", "service-role-key")
+
+    rc = PUB.publish(bundle_dir, bucket="snapshots", dry_run=False, keep_history=72)
+    captured = capsys.readouterr()
+
+    assert rc == 1
+    assert "PUBLISH_FAIL_CLOSED" in captured.err
+    assert "520" in captured.err
+    assert sleeps == [1, 2, 4]
+    latest_attempts = [u for u in attempted_urls if u.endswith("/snapshots/latest.json")]
+    assert len(latest_attempts) == 4
+    assert not any(u.endswith("/snapshots/manifest.json") for u in attempted_urls)
+
+
+def test_upload_object_fails_fast_on_non_retryable_403(monkeypatch, tmp_path):
+    target = tmp_path / "latest.json"
+    target.write_text('{"ok": true}', encoding="utf-8")
+    attempts = {"count": 0}
+    sleeps: list[float] = []
+
+    def fake_post(url, headers=None, data=None, timeout=None):
+        attempts["count"] += 1
+        return _FakeResponse(403, text="Forbidden")
+
+    monkeypatch.setattr(PUB.requests, "post", fake_post)
+    monkeypatch.setattr(PUB.time, "sleep", sleeps.append)
+
+    with pytest.raises(P.ValidationError, match=r"Supabase upload failed \(403\)"):
+        PUB._upload_object(
+            supabase_url="https://example.supabase.co",
+            service_key="service-role-key",
+            bucket="snapshots",
+            object_path="latest.json",
+            file_path=target,
+            cache_control="public, max-age=120",
+        )
+
+    assert attempts["count"] == 1
+    assert sleeps == []
+
+
+def test_upload_object_retries_on_timeout_and_connection_error_then_succeeds(monkeypatch, tmp_path):
+    target = tmp_path / "latest.json"
+    target.write_text('{"ok": true}', encoding="utf-8")
+    events: list[object] = [
+        requests.Timeout("read timed out"),
+        requests.ConnectionError("connection reset by peer"),
+        _FakeResponse(200, {"Key": "snapshots/latest.json"}),
+    ]
+    sleeps: list[float] = []
+
+    def fake_post(url, headers=None, data=None, timeout=None):
+        item = events.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    monkeypatch.setattr(PUB.requests, "post", fake_post)
+    monkeypatch.setattr(PUB.time, "sleep", sleeps.append)
+
+    PUB._upload_object(
+        supabase_url="https://example.supabase.co",
+        service_key="service-role-key",
+        bucket="snapshots",
+        object_path="latest.json",
+        file_path=target,
+        cache_control="public, max-age=120",
+    )
+
+    assert sleeps == [1, 2]
+    assert events == []
+
+
+def test_upload_object_network_error_exhausted_raises_validation_error(monkeypatch, tmp_path):
+    target = tmp_path / "latest.json"
+    target.write_text('{"ok": true}', encoding="utf-8")
+    attempts = {"count": 0}
+    sleeps: list[float] = []
+
+    def fake_post(url, headers=None, data=None, timeout=None):
+        attempts["count"] += 1
+        raise requests.Timeout("timed out")
+
+    monkeypatch.setattr(PUB.requests, "post", fake_post)
+    monkeypatch.setattr(PUB.time, "sleep", sleeps.append)
+
+    with pytest.raises(P.ValidationError, match=r"Supabase upload failed.*latest\.json"):
+        PUB._upload_object(
+            supabase_url="https://example.supabase.co",
+            service_key="service-role-key",
+            bucket="snapshots",
+            object_path="latest.json",
+            file_path=target,
+            cache_control="public, max-age=120",
+        )
+
+    assert attempts["count"] == 4
+    assert sleeps == [1, 2, 4]

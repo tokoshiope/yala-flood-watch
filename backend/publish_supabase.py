@@ -17,9 +17,11 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import re
 import sys
+import time
 import urllib.parse
 from pathlib import Path
 
@@ -33,6 +35,8 @@ HISTORY_PREFIX = "history"
 HISTORY_RETENTION_COUNT = 72  # 12 hours of 10-min snapshots (~24 MB max on Shared Supabase)
 STORAGE_LIST_PAGE_SIZE = 100
 STORAGE_REMOVE_BATCH_SIZE = 1000
+UPLOAD_MAX_RETRIES = 4
+UPLOAD_BACKOFF_CAP_SECONDS = 8.0
 
 SAFE_BUCKET_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,62}$")
 SAFE_HISTORY_SNAPSHOT_RE = re.compile(r"^snapshot-\d{8}-\d{6}-[a-f0-9]{8,64}\.json$")
@@ -75,6 +79,23 @@ def verify_snapshot_bundle(snapshot_dir: Path) -> tuple[dict, Path, Path, Path]:
     return manifest, snap_path, latest_path, manifest_path
 
 
+def _is_retryable_status(status_code: int) -> bool:
+    """Retry on HTTP 429 and 5xx (including Cloudflare 520-524); fail fast on other 4xx."""
+    return status_code == 429 or 500 <= status_code < 600
+
+
+def _retry_delay_seconds(attempt: int, retry_after: str | None = None) -> float:
+    """Exponential backoff (1s, 2s, 4s, capped at 8s), honoring numeric Retry-After when present."""
+    if retry_after is not None:
+        try:
+            parsed = float(str(retry_after).strip())
+            if math.isfinite(parsed) and parsed >= 0:
+                return min(parsed, UPLOAD_BACKOFF_CAP_SECONDS)
+        except (TypeError, ValueError):
+            pass
+    return min(float(2 ** (attempt - 1)), UPLOAD_BACKOFF_CAP_SECONDS)
+
+
 def _upload_object(
     supabase_url: str,
     service_key: str,
@@ -82,6 +103,7 @@ def _upload_object(
     object_path: str,
     file_path: Path,
     cache_control: str,
+    max_retries: int = UPLOAD_MAX_RETRIES,
 ) -> None:
     url = f"{supabase_url.rstrip('/')}/storage/v1/object/{bucket}/{object_path.lstrip('/')}"
     headers = {
@@ -91,9 +113,34 @@ def _upload_object(
         "Cache-Control": cache_control,
         "x-upsert": "true",
     }
-    resp = requests.post(url, headers=headers, data=file_path.read_bytes(), timeout=20)
-    if resp.status_code not in (200, 201):
-        raise P.ValidationError(f"Supabase upload failed ({resp.status_code}) for {object_path}: {resp.text[:200]}")
+    payload = file_path.read_bytes()
+    attempts = max(1, int(max_retries))
+
+    for attempt in range(1, attempts + 1):
+        try:
+            resp = requests.post(url, headers=headers, data=payload, timeout=20)
+        except requests.RequestException as exc:
+            if attempt < attempts:
+                time.sleep(_retry_delay_seconds(attempt))
+                continue
+            raise P.ValidationError(
+                f"Supabase upload failed (network error) for {object_path}: {exc}"
+            ) from exc
+
+        if resp.status_code in (200, 201):
+            return
+
+        if _is_retryable_status(resp.status_code) and attempt < attempts:
+            resp_headers = getattr(resp, "headers", None) or {}
+            retry_after = resp_headers.get("Retry-After")
+            if retry_after is None:
+                retry_after = resp_headers.get("retry-after")
+            time.sleep(_retry_delay_seconds(attempt, retry_after))
+            continue
+
+        raise P.ValidationError(
+            f"Supabase upload failed ({resp.status_code}) for {object_path}: {resp.text[:200]}"
+        )
 
 
 def _purge_expired_reports(supabase_url: str, service_key: str) -> int | None:

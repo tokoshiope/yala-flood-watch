@@ -1,4 +1,4 @@
-# Yala Flood Alert — Living Lessons Learned & Error Registry (`LL-001`–`LL-024`)
+# Yala Flood Alert — Living Lessons Learned & Error Registry (`LL-001`–`LL-025`)
 
 > **Mandatory Rule (`AGENTS.md §1 & §3`):** Scan relevant entries BEFORE modifying formulas, registries, GeoJSON, basemaps, or UI. Append `LL-XXX` after every bug or QA finding with root cause, fix, and permanent regression test.
 
@@ -99,3 +99,7 @@
 ## `LL-024` — `web/guide.html` Missed `HIGH-5` PEA Electrical Safety Wording & `DEC-029` Duplicate ID · *2026-12-08 · Life-Safety Web / Docs*
 - **Symptom/Cause:** Consistency audit found `web/guide.html` (Lv 4 & Phase 2 bullets) still carried pre-`HIGH-5` wording ("ตัดกระแสไฟฟ้าชั้นล่างหากน้ำเข้า" / "ก่อนน้ำท่วมถึงปลั๊กไฟ") without the PEA dry-hands/dry-floor rule or PEA `1129` reference because `LL-017` regression tests only covered backend Push and Flutter app copy; `docs/decisions.md` also had duplicate `DEC-029` IDs and `docs/launch/app-store-metadata.md` still cited `1.0.3` / 5 tabs.
 - **Fix & Guardrail:** Updated `web/guide.html` (emergency banner, Lv 4, Phase 2, and References) to match `guide_screen.dart` & PEA `1129` rule, deduplicated `DEC-029`/`DEC-030`, synced `app-store-metadata.md` to `1.0.4` / 4 tabs, and added the Single Source of Truth Release & Build Status table in `docs/tasks.md` marking `1.0.4 (15)` (`3b9ff37`) `HOLD`. Any future life-safety copy update MUST verify `web/guide.html` alongside Flutter/backend and verify the deployed GitHub Pages URL after deploy.
+
+## `LL-025` — Supabase Storage Transient HTTP 520 Failing `yala-flood-data-pipeline` Without Retry · *2026-12-20 · Backend / CDN Publish*
+- **Symptom/Cause:** 4 GitHub Actions cron runs (`#503`, `#582`, `#1667`, `#1764`) failed in 0.3–1.4s with `PUBLISH_FAIL_CLOSED: Supabase upload failed (520)` on `history/snapshot-*.json` or `latest.json` because `_upload_object()` in `backend/publish_supabase.py` called `requests.post()` once with zero retry logic against transient Cloudflare `520`–`524` / `5xx` / `429` or network errors.
+- **Fix & Guardrail:** Added bounded exponential backoff retry (`UPLOAD_MAX_RETRIES = 4`, sleeps `1s, 2s, 4s`, capped at `8s`, honoring numeric `Retry-After` when present) to `_upload_object()` for HTTP `429`, `500 <= status < 600`, and `requests.RequestException`, while failing fast (1 attempt) on non-retryable `4xx` (`400/401/403/404/409/422`) and preserving strict Fail-Closed (`P.ValidationError` on exhaustion so `manifest.json` is never uploaded after a failed `history/` or `latest.json` upload) and `x-upsert: true`; locked via 6 regression tests in `backend/tests/test_publish_supabase.py`.
